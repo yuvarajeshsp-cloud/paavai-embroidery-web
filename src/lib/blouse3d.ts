@@ -61,7 +61,7 @@ const parseProfile = (v: unknown): NeckProfile | null => {
   return points.length >= 3 ? { halfWidth: Math.min(400, p.halfWidth), points } : null;
 };
 
-export const DEFAULT_SIZE: Size = { width: 100, length: 100, sleeve: 100, sleeveWidth: 82, frontHeight: 100, frontWidth: 100, backHeight: 100, backWidth: 100 };
+export const DEFAULT_SIZE: Size = { width: 100, length: 100, sleeve: 100, sleeveWidth: 86, frontHeight: 100, frontWidth: 100, backHeight: 100, backWidth: 100 };
 
 export const PARTS: { key: PartKey; en: string; ta: string }[] = [
   { key: 'front', en: 'Front (right side)', ta: 'முன்பக்கம் (வலது)' },

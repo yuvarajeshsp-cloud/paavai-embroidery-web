@@ -15,8 +15,8 @@ import { dressFormMaterial, embroideryMaterial, enableShadows, imageRelief, silk
 
 /** Panel order used throughout the engine. */
 export const PART_KEYS = ['front', 'sleeve_right', 'sleeve_left', 'back'];
-// Sleeve width 82 % gives a 30.5 cm sleeve round, typical for a 34" blouse.
-export const DEFAULT_SIZE = { width: 100, length: 100, sleeve: 100, sleeveWidth: 82, frontHeight: 100, frontWidth: 100, backHeight: 100, backWidth: 100 };
+// sleeve width 86 % gives a 30.6 cm sleeve round, typical for a 34" blouse.
+export const DEFAULT_SIZE = { width: 100, length: 100, sleeve: 100, sleeveWidth: 86, frontHeight: 100, frontWidth: 100, backHeight: 100, backWidth: 100 };
 export const SIZE_LIMITS = {
   width: [75, 135],
   length: [85, 120],

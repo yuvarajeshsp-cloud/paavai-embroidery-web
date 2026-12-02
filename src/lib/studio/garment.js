@@ -13,11 +13,13 @@ function profileSD(P,ax,y){const dv=P.top-y,n=P.xs.length;let best=Infinity,insi
  for(let i=0;i<n;i++){const [ax0,ay0]=poly[i],[bx,by]=poly[i+1];const vx=bx-ax0,vy=by-ay0,t=Math.max(0,Math.min(1,((ax-ax0)*vx+(dv-ay0)*vy)/(vx*vx+vy*vy||1)));best=Math.min(best,Math.hypot(ax-ax0-vx*t,dv-ay0-vy*t));}
  return inside?-best:best;}
 /* Re-cut the garment from an uncut connected shell so neck openings truly change. */
+/** Arm direction: sin and cos of the arms' 24° tilt (ARM_TILT in scripts/studio/build-model.py). */
+export const ARM_X=Math.sin(24*Math.PI/180),ARM_Y=Math.cos(24*Math.PI/180);
 export const PaavaiShape={
 build(THREE,shell,shape){
  const p=shell.attributes.position.array,n=shell.attributes.normal.array,uv=shell.attributes.uv.array,indices=shell.index.array;
  const result={p:[],n:[],uv:[],groups:[]},segments=[];
- function cut(v,kind){const x=v[0],y=v[1],z=v[2];if(kind===0)return y+.66;if(kind===1){let blend=Math.max(0,Math.min(1,(-z+.015)/.10));blend=blend*blend*(3-2*blend);const ax=Math.abs(x);const front=shape.frontProfile?profileSD(shape.frontProfile,ax,y):.62+(shape.frontHeight-100)*.006+.44*(ax/(.44*shape.frontWidth/100))**2-y;const back=shape.backProfile?profileSD(shape.backProfile,ax,y):.025+(shape.backHeight-100)*.006+1.05*(ax/(.44*shape.backWidth/100))**4-y;return front*(1-blend)+back*blend;}const sign=x<0?-1:1,t=(x-sign*.76)*sign*.28+(y-.60)*-.96;return Math.max(.62-t,.69-Math.abs(x));}
+ function cut(v,kind){const x=v[0],y=v[1],z=v[2];if(kind===0)return y+.66;if(kind===1){let blend=Math.max(0,Math.min(1,(-z+.015)/.10));blend=blend*blend*(3-2*blend);const ax=Math.abs(x);const front=shape.frontProfile?profileSD(shape.frontProfile,ax,y):.62+(shape.frontHeight-100)*.006+.44*(ax/(.44*shape.frontWidth/100))**2-y;const back=shape.backProfile?profileSD(shape.backProfile,ax,y):.025+(shape.backHeight-100)*.006+1.05*(ax/(.44*shape.backWidth/100))**4-y;return front*(1-blend)+back*blend;}const sign=x<0?-1:1,t=(x-sign*.76)*sign*ARM_X+(y-.60)*-ARM_Y;return Math.max(.62-t,.69-Math.abs(x));}
  function vertex(i){return [p[i*3],p[i*3+1],p[i*3+2],n[i*3],n[i*3+1],n[i*3+2],uv[i*2],uv[i*2+1],0];}
  for(const group of shell.groups){const start=result.p.length/3;
  for(let i=group.start;i<group.start+group.count;i+=3){let poly=[vertex(indices[i]),vertex(indices[i+1]),vertex(indices[i+2])];
