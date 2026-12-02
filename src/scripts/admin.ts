@@ -683,8 +683,7 @@ function blouse3DField(container: HTMLElement, f: Field, value: Blouse3D | null,
   return async () => {
     if (!studio) return set({ keep: stored });
     const s = studio;
-    const { PaavaiEdgeFit } = await import('../lib/studio/edgefit.js');
-    const { rasterDST } = await import('../lib/studio/engine.js');
+    const [{ rasterDST }, { straightenDST }] = await Promise.all([import('../lib/studio/engine.js'), import('../lib/studio/edgefit.js')]);
     const parts: DraftPart[] = [];
     PART_KEYS.forEach((key, i) => {
       const src = sources[i];
@@ -694,10 +693,11 @@ function blouse3DField(container: HTMLElement, f: Field, value: Blouse3D | null,
       let edge: DraftPart['edge'] = src.edgeUrl ?? null;
       let layout = p.layout as Part['layout'];
       if (src.file && src.dst) {
-        // DST: keep only pictures of the stitches, unwrapped too when it is a U-shaped neckline.
+        // DST: keep only pictures of the stitches: as drawn, and straightened along its edge for edge fitting.
         image = rasterDST(src.dst, src.colors);
-        layout = (p.layout === 'auto' ? PaavaiEdgeFit.layout(src.dst) : p.layout) as Part['layout'];
-        edge = layout === 'u' ? PaavaiEdgeFit.rectifyDST(src.dst, src.colors) : null;
+        const strip = p.strip ?? straightenDST(src.dst, src.colors, p.layout);
+        layout = strip.shape as Part['layout'];
+        edge = strip.canvas;
       } else if (src.file) {
         image = src.file;
         edge = null;
