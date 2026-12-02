@@ -1,6 +1,7 @@
 // Shows a design's saved 3D blouse (Blouse3D) on the Blouse Studio mannequin.
 // Used by "View in 3D" on design pages; loaded on demand.
 import { createStudio } from '../lib/studio/engine.js';
+import { unpackRelief } from '../lib/studio/realism.js';
 import { PART_KEYS, type Blouse3D } from '../lib/blouse3d';
 
 export type Studio = Awaited<ReturnType<typeof createStudio>>;
@@ -24,11 +25,20 @@ export async function applyBlouse3D(studio: Studio, cfg: Blouse3D, resolveUrl: (
   await Promise.all(
     PART_KEYS.map(async (key, i) => {
       const part = cfg.parts[key];
-      if (!part) return studio.updatePanel(i, { image: null, edgeImage: null, dst: null, border: false });
-      const [image, edgeImage] = await Promise.all([loadImage(resolveUrl(part.url)), part.edge_url ? loadImage(resolveUrl(part.edge_url)) : null]);
+      if (!part) return studio.updatePanel(i, { image: null, edgeImage: null, imageRelief: null, edgeRelief: null, dst: null, border: false });
+      // Relief images are lossless data: load them as stored, not through the image CDN.
+      const [image, edgeImage, relief, edgeRelief] = await Promise.all([
+        loadImage(resolveUrl(part.url)),
+        part.edge_url ? loadImage(resolveUrl(part.edge_url)) : null,
+        part.relief_url ? loadImage(part.relief_url).catch(() => null) : null,
+        part.edge_relief_url ? loadImage(part.edge_relief_url).catch(() => null) : null,
+      ]);
       studio.updatePanel(i, {
         image,
         edgeImage,
+        imageRelief: relief ? unpackRelief(relief) : null,
+        lengthMM: part.length_mm ?? 0,
+        edgeRelief: edgeRelief ? unpackRelief(edgeRelief) : null,
         dst: null,
         border: false,
         mode: part.mode,

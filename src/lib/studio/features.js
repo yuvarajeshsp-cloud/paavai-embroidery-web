@@ -40,7 +40,9 @@ makeBorders(THREE,geometry,paths,material,options=null){
  // Length of edge each panel's design is laid along.
  const length=[0,0,0,0];
  for(const e of edges)for(let i=0;i<e.path.length;i++){const a=e.path[i],b=e.path[(i+1)%e.path.length],mid=a.clone().add(b).multiplyScalar(.5);if(!skip(e,mid))length[panelOf(e,mid)]+=a.distanceTo(b);}
- const band=(panel,cuff)=>{const o=options?.[panel];if(o?.aspect)return Math.max(.008,Math.min(.5,length[panel]*(o.width/100)*o.aspect*((o.height??100)/100)));return o?.bandWidth??(cuff?.074:.067);};
+ // A true-length design covers only its own share of the edge (o.trueLength, in the same units).
+ const cover=(panel)=>{const o=options?.[panel];const share=o?.trueLength?Math.max(.05,Math.min(1,o.trueLength/(length[panel]||1))):1;return share*((o?.width??100)/100);};
+ const band=(panel,cuff)=>{const o=options?.[panel];if(o?.aspect)return Math.max(.008,Math.min(.5,length[panel]*cover(panel)*o.aspect*((o.height??100)/100)));return o?.bandWidth??(cuff?.074:.067);};
  const buckets=Array.from({length:4},()=>({p:[],n:[],uv:[],idx:[]}));
  for(const {path,center,cuff} of edges){
   const desired=cuff?new THREE.Vector3(-Math.sign(center.x)*.28,.96,0):new THREE.Vector3(0,-1,0);
@@ -66,7 +68,8 @@ makeBorders(THREE,geometry,paths,material,options=null){
   u0.forEach((u,k)=>{if((panel===1||panel===2)&&(u<.3||u>.7))return;mu+=u;mc+=b.p[k*3+axis];n++;});mu/=n||1;mc/=n||1;
   u0.forEach((u,k)=>{if((panel===1||panel===2)&&(u<.3||u>.7))return;cov+=(u-mu)*(b.p[k*3+axis]-mc);});
   const flip=cov*want<0;
-  u0.forEach((u,k)=>{b.uv[k*2]=((flip?1-u:u)-.5)/(o.width/100)+.5-(o.shift||0)/100;});
+  const share=cover(panel);
+  u0.forEach((u,k)=>{b.uv[k*2]=((flip?1-u:u)-.5)/share+.5-(o.shift||0)/100;});
  }
  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(b.p,3));g.setAttribute('normal',new THREE.Float32BufferAttribute(b.n,3));g.setAttribute('uv',new THREE.Float32BufferAttribute(b.uv,2));g.setIndex(b.idx);const m=new THREE.Mesh(g,Array.isArray(material)?material[panel]:material);m.userData.panel=panel;m.renderOrder=2;return m;});
 },

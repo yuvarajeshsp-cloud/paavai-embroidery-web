@@ -9,6 +9,7 @@
 // their proportions. PNGs are laid along the edge as they are.
 //
 // Design coordinates are DST units (0.1 mm), y pointing down as drawn.
+import { heightToNormal, imageRelief, stitchMaps } from './realism.js';
 
 /** Stitch length per cell of a 3×3 grid over the design, for shape detection. */
 function occupancy(dst) {
@@ -266,6 +267,7 @@ export function straightenDST(original, colors, forced) {
   ctx.lineJoin = 'round';
   const X = (s) => pad + ((s - sMin) / 10) * ppm;
   const Y = (d) => canvas.height - pad - ((d - dMin) / 10) * ppm;
+  const segments = [];
   let prev = null;
   for (const p of pts) {
     if (p.start || !prev || prev.g !== p.g) {
@@ -282,8 +284,11 @@ export function straightenDST(original, colors, forced) {
     ctx.moveTo(X(prev.s), Y(prev.d));
     ctx.lineTo(X(p.s), Y(p.d));
     ctx.stroke();
+    segments.push([X(prev.s), Y(prev.d), X(p.s), Y(p.d), colors[p.g]]);
     prev = p;
   }
+  // Raised threads, satin direction and zari for the same strip.
+  const maps = stitchMaps(canvas.width, canvas.height, segments, ctx.lineWidth);
 
   let opening = null;
   if (shape === 'u' || shape === 'half') {
@@ -291,47 +296,88 @@ export function straightenDST(original, colors, forced) {
     const [ex, ey] = rough.at(-1);
     opening = shape === 'u' ? { width: Math.abs(ex - sx) / 10, depth: (Math.max(...rough.map((p) => p[1])) - Math.min(sy, ey)) / 10 } : { width: Math.abs(ex - sx) / 10, depth: Math.abs(ey - sy) / 10 };
   }
-  return { canvas, shape, mirror, turns: auto.turns, lengthMM, depthMM, opening };
+  return { canvas, maps, shape, mirror, turns: auto.turns, lengthMM, depthMM, opening };
+}
+
+/**
+ * Draws `src` (and its relief maps, if any) centred and rotated into padded
+ * canvases, so colour, relief, thread direction and zari stay aligned.
+ */
+export function placeWithMaps(src, maps, angle, maxSize = 4000) {
+  const sw = src.width || 1;
+  const sh = src.height || 1;
+  const scale = Math.min(1, maxSize / sw, maxSize / sh);
+  const place = (image, fill) => {
+    const c = document.createElement('canvas');
+    c.width = Math.round(sw * scale) + 16;
+    c.height = Math.round(sh * scale) + 16;
+    const ctx = c.getContext('2d');
+    if (fill) {
+      ctx.fillStyle = fill;
+      ctx.fillRect(0, 0, c.width, c.height);
+    }
+    ctx.save();
+    ctx.translate(c.width / 2, c.height / 2);
+    ctx.rotate((angle * Math.PI) / 180);
+    ctx.drawImage(image, (-sw * scale) / 2, (-sh * scale) / 2, sw * scale, sh * scale);
+    ctx.restore();
+    return c;
+  };
+  const height = place(maps?.height ?? imageRelief(src), '#000');
+  return {
+    colour: place(src),
+    normal: heightToNormal(height, 3.5, false),
+    direction: maps?.dir ? place(maps.dir, 'rgb(128,128,0)') : null,
+    metal: maps?.metal ? place(maps.metal, '#000') : null,
+    aspect: sh / sw,
+  };
 }
 
 export const PaavaiEdgeFit = {
   layout: (dst) => analyseShape(dst).shape,
-  /** Edge texture for panel p; also sets p.edgeAspect (strip height ÷ length) and p.detectedLayout. */
+  /**
+   * Edge textures for panel p: colour, plus p.edgeMaps (normal, direction,
+   * metal). Also sets p.edgeAspect (strip height ÷ length) and p.detectedLayout.
+   */
   texture(THREE, p) {
-    const cacheKey = JSON.stringify([p.layout, p.angle, p.colors, !!p.edgeImage]);
+    const cacheKey = JSON.stringify([p.layout, p.angle, p.colors, !!p.edgeImage, !!p.edgeRelief]);
     const source = p.edgeImage || p.image;
     if (p.edgeTexture && p.edgeSource === source && p.edgeCacheKey === cacheKey) return p.edgeTexture;
-    if (p.edgeTexture) p.edgeTexture.dispose();
+    disposeMaps(p);
     let src = p.edgeImage || p.image;
+    let maps = p.edgeImage ? p.edgeRelief : p.imageRelief;
     let chosen = p.edgeImage ? 'prepared' : 'image';
     p.strip = null;
     if (!p.edgeImage && p.dst) {
       const strip = straightenDST(p.dst, p.colors, p.layout);
       src = strip.canvas;
+      maps = strip.maps;
       chosen = strip.shape;
       p.strip = strip;
     }
-    const sw = src.width || 1;
-    const sh = src.height || 1;
-    const c = document.createElement('canvas');
-    // Keep the strip's resolution (within WebGL limits) with a transparent margin.
-    const scale = Math.min(1, 4000 / sw, 4000 / sh);
-    c.width = Math.round(sw * scale) + 16;
-    c.height = Math.round(sh * scale) + 16;
-    const ctx = c.getContext('2d');
-    ctx.save();
-    ctx.translate(c.width / 2, c.height / 2);
-    ctx.rotate((p.angle * Math.PI) / 180);
-    ctx.drawImage(src, (-sw * scale) / 2, (-sh * scale) / 2, sw * scale, sh * scale);
-    ctx.restore();
-    const texture = new THREE.CanvasTexture(c);
-    texture.colorSpace = THREE.SRGBColorSpace;
-    texture.anisotropy = 4;
+    const placed = placeWithMaps(src, maps, p.angle);
+    const tex = (canvas, colour) => {
+      if (!canvas) return null;
+      const t = new THREE.CanvasTexture(canvas);
+      t.colorSpace = colour ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+      t.anisotropy = 4;
+      return t;
+    };
+    const texture = tex(placed.colour, true);
+    p.edgeMaps = { normal: tex(placed.normal), direction: tex(placed.direction), metal: tex(placed.metal) };
     p.detectedLayout = chosen;
-    p.edgeAspect = sh / sw;
+    p.edgeAspect = placed.aspect;
     p.edgeTexture = texture;
     p.edgeSource = source;
     p.edgeCacheKey = cacheKey;
     return texture;
   },
 };
+
+/** Frees a panel's edge textures. */
+export function disposeMaps(p) {
+  p.edgeTexture?.dispose();
+  p.edgeTexture = null;
+  for (const t of Object.values(p.edgeMaps ?? {})) t?.dispose();
+  p.edgeMaps = null;
+}
