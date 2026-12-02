@@ -736,6 +736,15 @@ function blouse3DField(container: HTMLElement, f: Field, value: Blouse3D | null,
         edgeRelief = p.mode === 'edge' ? packRelief(strip.maps) : null;
         lengthMM = Math.round(strip.lengthMM * 10) / 10;
         depthMM = Math.round(strip.depthMM * 10) / 10;
+      } else if (src.sheet) {
+        // A piece of a design sheet: the cut-out picture, and its strip straightened along the satin edge.
+        image = src.sheet.image;
+        edge = src.sheet.strip;
+        relief = null;
+        edgeRelief = packRelief(src.sheet.maps);
+        layout = src.sheet.shape as Part['layout'];
+        lengthMM = Math.round(src.sheet.lengthMM * 10) / 10;
+        depthMM = Math.round(src.sheet.depthMM * 10) / 10;
       } else if (src.file) {
         image = src.file;
         edge = relief = edgeRelief = null;

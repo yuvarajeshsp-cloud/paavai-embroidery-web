@@ -3,11 +3,13 @@
 // Shared by the public /studio page and the 3D editor in /admin.
 import { DEFAULT_SIZE, DST_PALETTE, PANEL_VIEW, PART_KEYS, PLACEMENT_DEFAULTS, SIZE_LIMITS, bustToWidth, rasterDST, widthToBust } from '../lib/studio/engine.js';
 import { parseDST } from '../lib/studio/dst.js';
+import { readDesignSheet } from '../lib/studio/sheet.js';
 import type { Studio } from './blouse3d-viewer';
 import type { Strings } from '../i18n/strings';
 
 export type Labels = Strings['studio'];
 type Dst = ReturnType<typeof parseDST>;
+export type SheetPiece = Awaited<ReturnType<typeof readDesignSheet>>['back'];
 
 /** Where a panel's design came from: a new file (kept for saving) or a stored image. */
 export type Source = {
@@ -22,6 +24,8 @@ export type Source = {
   edgeReliefUrl?: string | null;
   lengthMM?: number | null;
   depthMM?: number | null;
+  /** A piece cut from a design sheet (straightened strip and relief maps). */
+  sheet?: SheetPiece;
 };
 
 /** Engine callbacks the controls listen to; pass the same object to createStudio. */
@@ -46,6 +50,8 @@ type Options = {
   onChange?: () => void;
   /** Element whose content shows the neck-editing state (hint, Done button). */
   neckBar?: HTMLElement;
+  /** Paint out the website's watermark ("Paavai Embroidery · PE-…") when reading a design sheet. Default true. */
+  sheetWatermark?: boolean;
 };
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, unknown> = {}, ...children: (Node | string | null | false | undefined)[]) {
@@ -173,6 +179,8 @@ export function mountStudioControls(root: HTMLElement, studio: Studio, o: Option
   const slotList = h('div', { class: 'stu-slots', role: 'group', 'aria-label': L.designs });
   const file = h('input', { type: 'file', id: id('file'), accept: '.png,.dst,image/png', class: 'stu-file' });
   const uploadLabel = h('label', { class: 'stu-upload', for: id('file') }, h('strong', {}, `＋ ${L.upload}`), h('span', {}, L.uploadHint), file);
+  const sheetFile = h('input', { type: 'file', id: id('sheet'), accept: 'image/png,image/jpeg,image/webp', class: 'stu-file' });
+  const sheetLabel = h('label', { class: 'stu-upload stu-upload--sheet', for: id('sheet') }, h('strong', {}, `▦ ${L.sheet}`), h('span', {}, L.sheetHint), sheetFile);
   const mode = h(
     'select',
     { id: id('mode') },
@@ -329,6 +337,66 @@ export function mountStudioControls(root: HTMLElement, studio: Studio, o: Option
       o.status(err instanceof Error ? err.message : String(err), true);
     }
   });
+  // A whole design sheet: back neck → panel 3, front neck → panel 0, sleeve strip → panels 1 and 2.
+  // Parts that already have a DST keep it (a DST is the exact design).
+  sheetFile.addEventListener('change', async () => {
+    const f = sheetFile.files?.[0];
+    sheetFile.value = '';
+    if (!f) return;
+    try {
+      if (f.size > 15 * 1024 * 1024) throw new Error(L.tooBig);
+      o.status(L.sheetReading);
+      let sheet: Awaited<ReturnType<typeof readDesignSheet>>;
+      try {
+        sheet = await readDesignSheet(f, { removeWatermark: o.sheetWatermark ?? true });
+      } catch (err) {
+        if (err instanceof Error && err.message === 'missing') throw new Error(L.sheetFailed);
+        throw err;
+      }
+      const pieces: [number, SheetPiece][] = [
+        [0, sheet.front],
+        [1, sheet.sleeve],
+        [2, sheet.sleeve],
+        [3, sheet.back],
+      ];
+      const done: string[] = [];
+      let kept = false;
+      for (const [i, piece] of pieces) {
+        if (sources[i]?.kind === 'dst') {
+          kept = true;
+          continue;
+        }
+        studio.updatePanel(i, {
+          ...PLACEMENT_DEFAULTS,
+          border: false,
+          image: piece.image,
+          edgeImage: piece.strip,
+          edgeRelief: piece.maps,
+          imageRelief: null,
+          dst: null,
+          colors: [],
+          lengthMM: piece.lengthMM,
+          mode: 'edge',
+          layout: piece.shape,
+        });
+        sources[i] = { kind: 'png', name: `${L.sheet} · ${f.name}`, colors: [], lengthMM: piece.lengthMM, depthMM: piece.depthMM, sheet: piece };
+        done.push(o.partNames[i]);
+        if ((i === 0 || i === 3) && piece.profile) {
+          const side = i === 0 ? 'front' : 'back';
+          studio.setSize(side === 'front' ? { frontHeight: 100, frontWidth: 100 } : { backHeight: 100, backWidth: 100 }, 0);
+          if (!studio.setNeckProfile(side, piece.profile)) studio.setNeckProfile(side, null);
+        }
+      }
+      syncAll(studio.getSize());
+      o.status([fill(L.sheetApplied, { parts: done.join(', ') }), kept ? L.sheetKeptDst : ''].filter(Boolean).join(' '));
+      studio.view('back');
+      renderSlots();
+      renderPanel();
+      changed();
+    } catch (err) {
+      o.status(err instanceof Error ? err.message : String(err), true);
+    }
+  });
   /** Reshapes the front/back neckline to a neck DST in panel i (on upload or on request). */
   function fitNeck(i: number) {
     if ((i !== 0 && i !== 3) || !studio.designInfo(i)?.opening) return false;
@@ -409,6 +477,7 @@ export function mountStudioControls(root: HTMLElement, studio: Studio, o: Option
       { class: 'stu-section' },
       h('h3', {}, L.designs),
       h('p', { class: 'stu-sub' }, `${L.designsHint} ${L.frontLeftPlain}`),
+      sheetLabel,
       slotList,
       uploadLabel,
       panelTools,

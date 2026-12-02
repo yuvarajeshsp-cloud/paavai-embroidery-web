@@ -80,6 +80,7 @@
 }
 .stu-upload span { font-size: 0.82rem; color: var(--ink-soft); }
 .stu-upload:focus-within { outline: 3px solid var(--periwinkle); outline-offset: 2px; }
+.stu-upload--sheet { border-style: solid; background: var(--lavender-100, var(--lavender-50)); }
 .stu-file { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 .stu-panel-tools { display: grid; gap: 10px; }
 .stu-placement { display: grid; gap: 8px; }

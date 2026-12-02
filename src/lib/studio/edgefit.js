@@ -110,7 +110,7 @@ function samples(dst, step) {
  * The design's edge as a polyline from its start (left arm / shoulder end /
  * left end) to its end, plus `fabric(p, e)`: +1 when p is on the fabric side.
  */
-function findEdge(dst, shape, mirror) {
+export function findEdge(dst, shape, mirror) {
   const pts = samples(dst, 8);
   if (shape === 'straight') {
     // Bottom or top: whichever side holds more stitching close to it (the border's edge line).
@@ -191,17 +191,11 @@ function resample(line, step, extend) {
 }
 
 /**
- * Analyses a DST and draws it straightened along its edge.
- * Returns { canvas, shape, mirror, lengthMM, depthMM, opening } where
- * `opening` (U and half shapes) gives the neck opening the design was made
- * for, in mm: { width, depth } (width is the half-width for 'half').
+ * Smooths a design edge (resampled every 1 mm, extended 30 mm at both ends)
+ * and returns nearest(x, y) → { s: distance along it, d: signed distance
+ * from it (> 0 on the fabric side), i }. Shared by DSTs and design sheets.
  */
-export function straightenDST(original, colors, forced) {
-  const auto = analyseShape(original);
-  const dst = rotateDST(original, auto.turns);
-  const shape = forced && forced !== 'auto' ? forced : auto.shape;
-  const mirror = shape === 'half' ? (forced === 'half' && auto.shape !== 'half' ? false : auto.mirror) : false;
-  const { edge: rough, fabric } = findEdge(dst, shape, mirror);
+export function edgeMapper(rough, fabric) {
   // Smooth the edge over a few millimetres so no small kink can pinch the design.
   let edge = resample(rough, 10, 300);
   for (let round = 0; round < 40; round++)
@@ -255,54 +249,11 @@ export function straightenDST(original, colors, forced) {
     return { s, d: dist * fabric([x, y], edge[best]), i: best };
   };
 
-  const pts = samples(dst, 10).map(([x, y, g, start]) => ({ ...nearest(x, y), g, start }));
-  let sMin = Infinity;
-  let sMax = -Infinity;
-  let dMin = Infinity;
-  let dMax = -Infinity;
-  for (const p of pts) {
-    sMin = Math.min(sMin, p.s);
-    sMax = Math.max(sMax, p.s);
-    dMin = Math.min(dMin, p.d);
-    dMax = Math.max(dMax, p.d);
-  }
-  // The design's own edge line starts at the blouse edge (no gap below its innermost stitches).
-  const lengthMM = (sMax - sMin) / 10;
-  const depthMM = (dMax - dMin) / 10;
-  const ppm = Math.min(8, 2000 / Math.max(lengthMM, depthMM, 1));
-  const pad = 4;
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.max(16, Math.round(lengthMM * ppm) + pad * 2);
-  canvas.height = Math.max(16, Math.round(depthMM * ppm) + pad * 2);
-  const ctx = canvas.getContext('2d');
-  ctx.lineWidth = Math.max(1, 0.35 * ppm);
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  const X = (s) => pad + ((s - sMin) / 10) * ppm;
-  const Y = (d) => canvas.height - pad - ((d - dMin) / 10) * ppm;
-  const segments = [];
-  let prev = null;
-  for (const p of pts) {
-    if (p.start || !prev || prev.g !== p.g) {
-      prev = p;
-      continue;
-    }
-    // A stitch that jumps across the edge (rare) is skipped rather than smeared.
-    if (Math.abs(p.s - prev.s) > 80) {
-      prev = p;
-      continue;
-    }
-    ctx.strokeStyle = colors[p.g];
-    ctx.beginPath();
-    ctx.moveTo(X(prev.s), Y(prev.d));
-    ctx.lineTo(X(p.s), Y(p.d));
-    ctx.stroke();
-    segments.push([X(prev.s), Y(prev.d), X(p.s), Y(p.d), colors[p.g]]);
-    prev = p;
-  }
-  // Raised threads, satin direction and zari for the same strip.
-  const maps = stitchMaps(canvas.width, canvas.height, segments, ctx.lineWidth);
+  return { edge, cum, nearest };
+}
 
+/** Neck profile (centre → shoulder end, mm) and opening of a U or half neckline edge; nulls otherwise. */
+export function neckGeometry(rough, shape) {
   // The design's neck edge as a line from the centre (bottom) to the shoulder end:
   // [distance from the centre line, depth below the top] in mm. A U's two
   // halves are averaged (necklines are symmetric).
@@ -353,6 +304,72 @@ export function straightenDST(original, colors, forced) {
     const [ex, ey] = rough.at(-1);
     opening = shape === 'u' ? { width: Math.abs(ex - sx) / 10, depth: (Math.max(...rough.map((p) => p[1])) - Math.min(sy, ey)) / 10 } : { width: Math.abs(ex - sx) / 10, depth: Math.abs(ey - sy) / 10 };
   }
+  return { profile, opening };
+}
+
+/**
+ * Analyses a DST and draws it straightened along its edge.
+ * Returns { canvas, shape, mirror, lengthMM, depthMM, opening } where
+ * `opening` (U and half shapes) gives the neck opening the design was made
+ * for, in mm: { width, depth } (width is the half-width for 'half').
+ */
+export function straightenDST(original, colors, forced) {
+  const auto = analyseShape(original);
+  const dst = rotateDST(original, auto.turns);
+  const shape = forced && forced !== 'auto' ? forced : auto.shape;
+  const mirror = shape === 'half' ? (forced === 'half' && auto.shape !== 'half' ? false : auto.mirror) : false;
+  const { edge: rough, fabric } = findEdge(dst, shape, mirror);
+  const { nearest } = edgeMapper(rough, fabric);
+
+  const pts = samples(dst, 10).map(([x, y, g, start]) => ({ ...nearest(x, y), g, start }));
+  let sMin = Infinity;
+  let sMax = -Infinity;
+  let dMin = Infinity;
+  let dMax = -Infinity;
+  for (const p of pts) {
+    sMin = Math.min(sMin, p.s);
+    sMax = Math.max(sMax, p.s);
+    dMin = Math.min(dMin, p.d);
+    dMax = Math.max(dMax, p.d);
+  }
+  // The design's own edge line starts at the blouse edge (no gap below its innermost stitches).
+  const lengthMM = (sMax - sMin) / 10;
+  const depthMM = (dMax - dMin) / 10;
+  const ppm = Math.min(8, 2000 / Math.max(lengthMM, depthMM, 1));
+  const pad = 4;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(16, Math.round(lengthMM * ppm) + pad * 2);
+  canvas.height = Math.max(16, Math.round(depthMM * ppm) + pad * 2);
+  const ctx = canvas.getContext('2d');
+  ctx.lineWidth = Math.max(1, 0.35 * ppm);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  const X = (s) => pad + ((s - sMin) / 10) * ppm;
+  const Y = (d) => canvas.height - pad - ((d - dMin) / 10) * ppm;
+  const segments = [];
+  let prev = null;
+  for (const p of pts) {
+    if (p.start || !prev || prev.g !== p.g) {
+      prev = p;
+      continue;
+    }
+    // A stitch that jumps across the edge (rare) is skipped rather than smeared.
+    if (Math.abs(p.s - prev.s) > 80) {
+      prev = p;
+      continue;
+    }
+    ctx.strokeStyle = colors[p.g];
+    ctx.beginPath();
+    ctx.moveTo(X(prev.s), Y(prev.d));
+    ctx.lineTo(X(p.s), Y(p.d));
+    ctx.stroke();
+    segments.push([X(prev.s), Y(prev.d), X(p.s), Y(p.d), colors[p.g]]);
+    prev = p;
+  }
+  // Raised threads, satin direction and zari for the same strip.
+  const maps = stitchMaps(canvas.width, canvas.height, segments, ctx.lineWidth);
+
+  const { profile, opening } = neckGeometry(rough, shape);
   return { canvas, maps, shape, mirror, turns: auto.turns, lengthMM, depthMM, opening, profile };
 }
 
