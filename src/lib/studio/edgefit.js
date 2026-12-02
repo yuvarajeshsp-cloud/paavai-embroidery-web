@@ -135,16 +135,26 @@ function findEdge(dst, shape, mirror) {
   // Angles (y down): U sweeps from left (π) through down (π/2) to right (0); a right-open half from left to down.
   const [a0, a1] = shape === 'u' ? [Math.PI, 0] : mirror ? [0, Math.PI / 2] : [Math.PI, Math.PI / 2];
   const bins = 240;
-  const env = new Array(bins).fill(NaN);
+  const radii = Array.from({ length: bins }, () => []);
   for (const [x, y] of pts) {
     const a = Math.atan2(y - anchor[1], x - anchor[0]);
     const t = (a - a0) / (a1 - a0);
     if (t < 0 || t > 1) continue;
-    const i = Math.min(bins - 1, Math.floor(t * bins));
-    const r = Math.hypot(x - anchor[0], y - anchor[1]);
-    if (!(env[i] <= r)) env[i] = r;
+    radii[Math.min(bins - 1, Math.floor(t * bins))].push(Math.hypot(x - anchor[0], y - anchor[1]));
   }
-  const rs = smooth(fillGaps(env), 4);
+  // The inner side of the bulk of the stitching: a few stray tie-in or jump
+  // stitches inside the opening must not dent the edge.
+  const env = radii.map((list) => {
+    if (!list.length) return NaN;
+    list.sort((a, b) => a - b);
+    return list[Math.min(list.length - 1, Math.floor(list.length * 0.04))];
+  });
+  const filled = fillGaps(env);
+  const median = filled.map((_, i) => {
+    const win = filled.slice(Math.max(0, i - 3), i + 4).sort((a, b) => a - b);
+    return win[win.length >> 1];
+  });
+  const rs = smooth(median, 6);
   let edge = rs.map((r, i) => {
     const a = a0 + ((i + 0.5) / bins) * (a1 - a0);
     return [anchor[0] + Math.cos(a) * r, anchor[1] + Math.sin(a) * r];
@@ -192,7 +202,10 @@ export function straightenDST(original, colors, forced) {
   const shape = forced && forced !== 'auto' ? forced : auto.shape;
   const mirror = shape === 'half' ? (forced === 'half' && auto.shape !== 'half' ? false : auto.mirror) : false;
   const { edge: rough, fabric } = findEdge(dst, shape, mirror);
-  const edge = resample(rough, 10, 300);
+  // Smooth the edge over a few millimetres so no small kink can pinch the design.
+  let edge = resample(rough, 10, 300);
+  for (let round = 0; round < 40; round++)
+    edge = edge.map((p, i) => (i === 0 || i === edge.length - 1 ? p : [(edge[i - 1][0] + 2 * p[0] + edge[i + 1][0]) / 4, (edge[i - 1][1] + 2 * p[1] + edge[i + 1][1]) / 4]));
   const cum = [0];
   for (let i = 1; i < edge.length; i++) cum.push(cum[i - 1] + Math.hypot(edge[i][0] - edge[i - 1][0], edge[i][1] - edge[i - 1][1]));
 
