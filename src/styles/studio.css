@@ -85,3 +85,4 @@
 .stu-placement { display: grid; gap: 8px; }
 .stu-threads:empty { display: none; }
 .stu-threads { display: grid; gap: 6px; }
+.stu-measures { margin: 0; padding: 8px 10px; border-radius: 10px; background: var(--lavender-50); font-size: 0.85rem; color: var(--ink); font-variant-numeric: tabular-nums; }

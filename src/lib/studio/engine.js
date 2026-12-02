@@ -10,13 +10,15 @@ import * as THREE from 'three';
 import { loadMannequin } from './model.js';
 import { PaavaiShape } from './garment.js';
 import { PaavaiFeatures } from './features.js';
-import { PaavaiEdgeFit } from './edgefit.js';
+import { PaavaiEdgeFit, disposeMaps } from './edgefit.js';
+import { dressFormMaterial, embroideryMaterial, enableShadows, imageRelief, silkWeave, stitchMaps, studioSetup, walnutWood } from './realism.js';
 
 /** Panel order used throughout the engine. */
 export const PART_KEYS = ['front', 'sleeve_right', 'sleeve_left', 'back'];
-export const DEFAULT_SIZE = { width: 100, length: 100, sleeve: 100, sleeveWidth: 100, frontHeight: 100, frontWidth: 100, backHeight: 100, backWidth: 100 };
+// sleeve width 86 % gives a 30.6 cm sleeve round, typical for a 34" blouse.
+export const DEFAULT_SIZE = { width: 100, length: 100, sleeve: 100, sleeveWidth: 86, frontHeight: 100, frontWidth: 100, backHeight: 100, backWidth: 100 };
 export const SIZE_LIMITS = {
-  width: [85, 120],
+  width: [75, 135],
   length: [85, 120],
   sleeve: [75, 135],
   sleeveWidth: [80, 125],
@@ -27,10 +29,14 @@ export const SIZE_LIMITS = {
   backWidth: [45, 140],
 };
 /**
- * Millimetres per model unit: the mannequin's bust measures 3.5 units around,
- * taken as an 88 cm (34–35") bust. Used to fit designs at their real size.
+ * Millimetres per model unit at width 100 %: the mannequin's bust measures
+ * 3.53 units around, a 34" (86.4 cm) bust. Bust size in inches sets the
+ * width: width % = bust ÷ 34 × 100. Used to fit designs at their real size.
  */
-export const MM_PER_UNIT = 251;
+export const BASE_BUST_INCHES = 34;
+export const MM_PER_UNIT = 244.6;
+export const bustToWidth = (inches) => Math.round((inches / BASE_BUST_INCHES) * 100);
+export const widthToBust = (width) => Math.round((width / 100) * BASE_BUST_INCHES * 2) / 2;
 export const SIZE_PRESETS = { compact: { width: 90, length: 95, sleeve: 90 }, regular: { width: 100, length: 100, sleeve: 100 }, full: { width: 112, length: 105, sleeve: 108 } };
 export const VIEWS = { front: 0, back: Math.PI, right: -Math.PI / 2, left: Math.PI / 2 };
 /** Camera angle that shows each panel best. */
@@ -39,26 +45,31 @@ export const DST_PALETTE = ['#c8a65f', '#c27e99', '#81a186', '#ecd7a2', '#956dba
 export const PLACEMENT_DEFAULTS = { mode: 'edge', layout: 'auto', width: 100, height: 100, x: 0, y: 0, angle: 0 };
 
 /** One embroidery panel. `strip` and `edgeAspect` are filled in when a design is fitted along an edge. */
-export const blankPanel = () => ({ ...PLACEMENT_DEFAULTS, border: true, image: null, edgeImage: null, dst: null, colors: [], name: '', strip: null, edgeAspect: 0 });
+export const blankPanel = () => ({ ...PLACEMENT_DEFAULTS, border: true, image: null, edgeImage: null, imageRelief: null, edgeRelief: null, edgeMaps: null, lengthMM: 0, dst: null, colors: [], name: '', strip: null, edgeAspect: 0 });
 
 /** Draws a DST's stitches onto a canvas with the given thread colours. */
 export function rasterDST(dst, colors) {
   const w = Math.max(1, dst.maxX - dst.minX);
   const h = Math.max(1, dst.maxY - dst.minY);
-  const scale = 950 / Math.max(w, h);
+  const scale = 1400 / Math.max(w, h);
   const c = document.createElement('canvas');
   c.width = Math.ceil(w * scale) + 24;
   c.height = Math.ceil(h * scale) + 24;
   const ctx = c.getContext('2d');
-  ctx.lineWidth = 1.35;
+  ctx.lineWidth = Math.max(1.35, 3.5 * scale);
   ctx.lineCap = 'round';
+  const segments = [];
   for (const [x, y, nx, ny, g] of dst.lines) {
+    const seg = [12 + (x - dst.minX) * scale, 12 + (y - dst.minY) * scale, 12 + (nx - dst.minX) * scale, 12 + (ny - dst.minY) * scale, colors[g]];
     ctx.strokeStyle = colors[g];
     ctx.beginPath();
-    ctx.moveTo(12 + (x - dst.minX) * scale, 12 + (y - dst.minY) * scale);
-    ctx.lineTo(12 + (nx - dst.minX) * scale, 12 + (ny - dst.minY) * scale);
+    ctx.moveTo(seg[0], seg[1]);
+    ctx.lineTo(seg[2], seg[3]);
     ctx.stroke();
+    segments.push(seg);
   }
+  // Raised-thread relief, satin direction and zari, aligned with the drawing.
+  c.maps = stitchMaps(c.width, c.height, segments, ctx.lineWidth);
   return c;
 }
 
@@ -78,30 +89,28 @@ export async function createStudio(container, opts = {}) {
   let elevation = 0.12;
   let distance = 5.9;
   let disposed = false;
+  // Draw only when something changed (saves phone batteries; still images cost nothing).
+  let dirty = true;
+  const invalidate = () => (dirty = true);
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 100);
-  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+  const pixelRatio = Math.min(devicePixelRatio, 2);
+  renderer.setPixelRatio(pixelRatio);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.12;
   const canvas = renderer.domElement;
   canvas.style.cssText = 'width:100%;height:100%;display:block;touch-action:none';
   container.prepend(canvas);
-
-  scene.add(new THREE.HemisphereLight(0xfffbf6, 0x8f819b, 1.8));
-  const key = new THREE.DirectionalLight(0xfff4e9, 2.6);
-  key.position.set(-3, 5, 5);
-  scene.add(key);
-  const fill = new THREE.DirectionalLight(0xe6dfff, 1.7);
-  fill.position.set(3, 1, -3);
-  scene.add(fill);
+  // Studio lighting, shadows and ambient occlusion (realism.js).
+  const studioLook = studioSetup(renderer, scene, camera, { floorY: -1.723, quality: opts.quality ?? 'high' });
 
   const model = new THREE.Group();
   scene.add(model);
-  const skin = new THREE.MeshPhysicalMaterial({ color: '#e6d9ca', roughness: 0.4, metalness: 0, clearcoat: 0.16, clearcoatRoughness: 0.48 });
-  const metal = new THREE.MeshStandardMaterial({ color: '#bca581', metalness: 0.7, roughness: 0.3 });
+  // A tailor's dress form: linen cover with seams, walnut and brass fittings.
+  const skin = dressFormMaterial();
+  const metal = new THREE.MeshStandardMaterial({ color: '#b8925a', metalness: 1, roughness: 0.32 });
+  const wood = new THREE.MeshPhysicalMaterial({ map: walnutWood(), roughness: 0.42, clearcoat: 0.6, clearcoatRoughness: 0.25 });
   const resizable = [];
   const size = { ...DEFAULT_SIZE, ...opts.size };
   const mesh = (g, m, parent = model) => {
@@ -110,32 +119,110 @@ export async function createStudio(container, opts = {}) {
     return o;
   };
 
-  resizable.push(mesh(geometries.skin.clone(), skin));
-  const bolt = mesh(new THREE.SphereGeometry(0.08, 24, 16), metal);
-  bolt.scale.y = 0.5;
-  bolt.position.y = 1.32;
-  const pole = mesh(new THREE.CylinderGeometry(0.027, 0.027, 0.65, 32), metal);
+  const formGeometry = geometries.skin.clone();
+  resizable.push(mesh(formGeometry, skin));
+  // Wooden neck cap with a brass finial, sized to the form's neck.
+  {
+    const pos = formGeometry.attributes.position.array;
+    let top = -Infinity;
+    for (let i = 1; i < pos.length; i += 3) top = Math.max(top, pos[i]);
+    let r = 0;
+    for (let i = 0; i < pos.length; i += 3) if (pos[i + 1] > top - 0.04) r = Math.max(r, Math.hypot(pos[i], pos[i + 2]));
+    const cap = mesh(new THREE.CylinderGeometry(r * 1.02, r * 1.06, 0.05, 64), wood);
+    cap.position.y = top + 0.005;
+    const finial = mesh(new THREE.SphereGeometry(r * 0.28, 32, 16), metal);
+    finial.scale.y = 0.7;
+    finial.position.y = top + 0.05;
+  }
+  // Brass column with a collar, on a walnut tripod.
+  const pole = mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.65, 32), metal);
   pole.position.y = -1.35;
-  const baseProfile = [[0, -0.033], [0.57, -0.033], [0.595, -0.029], [0.61, -0.016], [0.613, 0], [0.606, 0.018], [0.59, 0.029], [0.57, 0.033], [0, 0.033]].map(([r, y]) => new THREE.Vector2(r, y));
-  const baseMaterial = new THREE.MeshStandardMaterial({ color: '#cfc4d8', roughness: 0.35, metalness: 0.15 });
-  const base = mesh(new THREE.LatheGeometry(baseProfile, 96), baseMaterial);
-  base.position.y = -1.69;
+  const hubY = -1.5;
+  const hub = mesh(new THREE.CylinderGeometry(0.06, 0.075, 0.12, 32), wood);
+  hub.position.y = hubY;
+  const collar = mesh(new THREE.TorusGeometry(0.035, 0.009, 12, 32), metal);
+  collar.rotation.x = Math.PI / 2;
+  collar.position.y = hubY + 0.09;
+  for (let k = 0; k < 3; k++) {
+    const a = (k / 3) * Math.PI * 2 + Math.PI / 6;
+    const dir = new THREE.Vector3(Math.sin(a), 0, Math.cos(a));
+    const curve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, hubY - 0.02, 0).addScaledVector(dir, 0.05),
+      new THREE.Vector3(0, hubY - 0.1, 0).addScaledVector(dir, 0.25),
+      new THREE.Vector3(0, -1.69, 0).addScaledVector(dir, 0.55),
+      new THREE.Vector3(0, -1.705, 0).addScaledVector(dir, 0.62),
+    ]);
+    mesh(new THREE.TubeGeometry(curve, 48, 0.022, 12, false), wood);
+    const foot = mesh(new THREE.SphereGeometry(0.03, 16, 12), metal);
+    foot.scale.y = 0.6;
+    foot.position.copy(new THREE.Vector3(0, -1.705, 0).addScaledVector(dir, 0.62));
+  }
 
   const canvasTexture = () => {
-    const c = document.createElement('canvas');
-    c.width = 2048;
-    c.height = 1024;
-    const t = new THREE.CanvasTexture(c);
-    t.colorSpace = THREE.SRGBColorSpace;
-    t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-    return { c, t };
+    const make = (colour) => {
+      const c = document.createElement('canvas');
+      c.width = 2048;
+      c.height = 1024;
+      const t = new THREE.CanvasTexture(c);
+      t.colorSpace = colour ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+      t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+      return [c, t];
+    };
+    // Colour, raised-embroidery height (bump) and zari mask for designs placed freely on the silk.
+    const [c, t] = make(true);
+    const [hc, ht] = make(false);
+    const [mc, mt] = make(false);
+    return { c, t, hc, ht, mc, mt };
   };
   const textures = [canvasTexture(), canvasTexture(), canvasTexture()];
-  const cloth = textures.map((t) => new THREE.MeshPhysicalMaterial({ map: t.t, roughness: 0.68, sheen: 0.25, sheenColor: new THREE.Color('#d2c4db'), sheenRoughness: 0.8, side: THREE.DoubleSide }));
+  // Silk: woven surface, soft sheen that catches the light along folds.
+  const weave = silkWeave();
+  weave.repeat.set(70, 70);
+  const cloth = textures.map(
+    (t) =>
+      new THREE.MeshPhysicalMaterial({
+        map: t.t,
+        normalMap: weave,
+        normalScale: new THREE.Vector2(0.3, 0.3),
+        bumpMap: t.ht,
+        bumpScale: 1.2,
+        metalnessMap: t.mt,
+        metalness: 0.85,
+        roughness: 0.66,
+        sheen: 0.5,
+        sheenRoughness: 0.35,
+        // Silk glows in its own colour; the tint follows the chosen fabric (setFabricColors).
+        sheenColor: new THREE.Color(fabric),
+        side: THREE.DoubleSide,
+      }),
+  );
 
   // The blouse is the full shell cut at the current necklines.
   const shellGeometry = geometries.shell;
-  const first = PaavaiShape.build(THREE, shellGeometry, size);
+  // Necklines taken from neck designs (mm profiles: { halfWidth, points: [[x, depth]] }), per side.
+  const neckProfiles = { front: opts.neck?.front ?? null, back: opts.neck?.back ?? null };
+  /** Height of the shoulder line at |x| on one side (rest units), from the shell. */
+  function shoulderTop(side, ax) {
+    const pos = shellGeometry.attributes.position.array;
+    let top = -Infinity;
+    for (let i = 0; i < pos.length; i += 3) {
+      const z = pos[i + 2];
+      if ((side === 'front' ? z < -0.02 : z > 0.02) || Math.abs(z) > 0.12) continue;
+      if (Math.abs(Math.abs(pos[i]) - ax) < 0.02) top = Math.max(top, pos[i + 1]);
+    }
+    return Number.isFinite(top) ? top : 0.9;
+  }
+  /** A design's neck profile in rest model units, scaled by the side's neckline sliders (100 % = the design). */
+  function profileUnits(side, prof) {
+    if (!prof) return null;
+    const sw = size[side + 'Width'] / 100;
+    const sh = 1 + (100 - size[side + 'Height']) / 100;
+    const kx = (MM_PER_UNIT * (size.width / 100)) / sw;
+    const w = prof.halfWidth / kx;
+    return { top: shoulderTop(side, w), w, xs: prof.points.map((p) => p[0] / kx), ds: prof.points.map((p) => (p[1] * sh) / MM_PER_UNIT) };
+  }
+  const neckShape = (s = size) => ({ ...s, frontProfile: profileUnits('front', neckProfiles.front), backProfile: profileUnits('back', neckProfiles.back) });
+  const first = PaavaiShape.build(THREE, shellGeometry, neckShape());
   const blouseMesh = mesh(first.geometry, cloth);
   resizable.push(blouseMesh);
   let currentPaths = first.paths;
@@ -151,8 +238,9 @@ export async function createStudio(container, opts = {}) {
   const makeHems = (paths) =>
     paths.map((path) => {
       const curve = new THREE.CatmullRomCurve3(path.map((p) => new THREE.Vector3(...p)), true, 'centripetal');
-      const material = new THREE.MeshStandardMaterial({ color: new THREE.Color(fabric).lerp(new THREE.Color('#ffffff'), 0.035), roughness: 0.67 });
-      return new THREE.Mesh(new THREE.TubeGeometry(curve, Math.max(192, path.length * 2), 0.0065, 8, true), material);
+      // Piped edge: a rolled, slightly darker binding.
+      const material = new THREE.MeshPhysicalMaterial({ color: new THREE.Color(fabric).multiplyScalar(0.82), roughness: 0.6, sheen: 0.5, sheenRoughness: 0.35, sheenColor: new THREE.Color(fabric) });
+      return new THREE.Mesh(new THREE.TubeGeometry(curve, Math.max(192, path.length * 2), 0.0095, 10, true), material);
     });
   const attachEdges = (cut) => {
     hems = makeHems(cut.paths);
@@ -162,6 +250,7 @@ export async function createStudio(container, opts = {}) {
       model.add(m);
       resizable.push(m);
     }
+    enableShadows(model);
   };
   attachEdges(first);
 
@@ -174,35 +263,30 @@ export async function createStudio(container, opts = {}) {
     const oldSet = new Set(uploadedEdges);
     resizable.splice(0, resizable.length, ...resizable.filter((m) => !oldSet.has(m)));
     uploadedEdges = [];
-    for (const p of panels)
-      if (!p.image && p.edgeTexture) {
-        p.edgeTexture.dispose();
-        p.edgeTexture = null;
-      }
+    for (const p of panels) if (!p.image && p.edgeTexture) disposeMaps(p);
     if (!panels.some((p) => p.image && p.mode === 'edge')) return;
     const g = blouseMesh.geometry;
     const restGeometry = new THREE.BufferGeometry();
     restGeometry.setAttribute('position', new THREE.BufferAttribute(g.userData.restPosition || g.attributes.position.array, 3));
     restGeometry.setAttribute('normal', new THREE.BufferAttribute(g.userData.restNormal || g.attributes.normal.array, 3));
-    const materials = panels.map(
-      (p) =>
-        new THREE.MeshStandardMaterial({
-          map: p.image && p.mode === 'edge' ? PaavaiEdgeFit.texture(THREE, p) : null,
-          transparent: true,
-          alphaTest: 0.08,
-          side: THREE.DoubleSide,
-          roughness: 0.65,
-          depthWrite: false,
-          polygonOffset: true,
-          polygonOffsetFactor: -2,
-          polygonOffsetUnits: -2,
-        }),
-    );
+    // Embroidery along the edges: thread colour, raised threads, satin shine and zari.
+    const materials = panels.map((p) => (p.image && p.mode === 'edge' ? embroideryMaterial(PaavaiEdgeFit.texture(THREE, p), p.edgeMaps) : embroideryMaterial(null, null)));
     // A DST (straightened along its own edge) keeps its proportions and its edge sits on the blouse edge;
     // a PNG keeps the studio's fixed band, as before.
-    const options = panels.map((p) =>
+    // Sleeve borders go on at their true length (in rest units of the cuff); necklines are fitted to the design.
+    const sleeveScale = (size.sleeveWidth / 100) * Math.sqrt(size.width / 100);
+    const options = panels.map((p, i) =>
       p.strip || p.edgeImage
-        ? { aspect: p.edgeAspect, height: p.height, inset: 0.005 + Math.max(0, p.y) * 0.001, width: p.width, shift: p.x }
+        ? {
+            aspect: p.edgeAspect,
+            height: p.height,
+            inset: 0.005 + Math.max(0, p.y) * 0.001,
+            width: p.width,
+            shift: p.x,
+            trueLength: (i === 1 || i === 2) && (p.strip?.lengthMM || p.lengthMM) ? (p.strip?.lengthMM || p.lengthMM) / (MM_PER_UNIT * sleeveScale) : 0,
+            // A plain gap at the underarm seam, as on a stitched sleeve (4 cm).
+            seamGap: i === 1 || i === 2 ? 40 / (MM_PER_UNIT * sleeveScale) : 0,
+          }
         : { bandWidth: (0.14 * p.height) / 100, inset: 0.012 + Math.max(0, p.y) * 0.001, width: p.width, shift: p.x },
     );
     uploadedEdges = PaavaiFeatures.makeBorders(THREE, restGeometry, currentPaths, materials, options);
@@ -214,11 +298,13 @@ export async function createStudio(container, opts = {}) {
       resizable.push(m);
     }
     PaavaiFeatures.resizeMeshes(THREE, uploadedEdges, size);
+    enableShadows(model);
   }
 
   const updateBorders = () => borders.forEach((m) => (m.visible = panels[m.userData.panel].border));
 
   function updateSize() {
+    invalidate();
     PaavaiFeatures.resizeMeshes(THREE, resizable, size);
     const bottom = 0.55 + ((-1.04 - 0.55) * size.length) / 100;
     const foot = -1.6575;
@@ -230,7 +316,7 @@ export async function createStudio(container, opts = {}) {
   let appliedNeck = { frontHeight: size.frontHeight, frontWidth: size.frontWidth, backHeight: size.backHeight, backWidth: size.backWidth };
   function rebuildNeck() {
     try {
-      const cut = PaavaiShape.build(THREE, shellGeometry, size);
+      const cut = PaavaiShape.build(THREE, shellGeometry, neckShape());
       const obsolete = new Set([...hems, ...borders]);
       for (const old of obsolete) {
         model.remove(old);
@@ -262,8 +348,9 @@ export async function createStudio(container, opts = {}) {
       return Math.abs(c[0]) < 0.5 && c[1] > -0.4;
     });
     if (!neck) return null;
-    const top = Math.max(...neck.map((p) => p[1]));
     const pts = neck.filter((p) => (side === 'front' ? p[2] > 0.02 : p[2] < -0.02));
+    // Depth from this side's own highest point (its shoulder), so fitting one side never shifts the other.
+    const top = Math.max(...pts.map((p) => p[1]));
     const xs = pts.map((p) => p[0]);
     return {
       width: side === 'front' ? Math.max(...xs.map(Math.abs)) : Math.max(...xs) - Math.min(...xs),
@@ -277,14 +364,15 @@ export async function createStudio(container, opts = {}) {
    * A few trial cuts, each corrected from what it measured.
    */
   function fitNeck(side, opening) {
-    const target = { width: opening.width / MM_PER_UNIT, depth: opening.depth / MM_PER_UNIT };
+    // Widths follow the bust size (the form is scaled sideways); depths do not.
+    const target = { width: opening.width / (MM_PER_UNIT * (size.width / 100)), depth: opening.depth / MM_PER_UNIT };
     const hk = side + 'Height';
     const wk = side + 'Width';
     const trial = { ...size };
     for (let round = 0; round < 5; round++) {
       let m;
       try {
-        m = measureNeck(PaavaiShape.build(THREE, shellGeometry, trial).paths, side);
+        m = measureNeck(PaavaiShape.build(THREE, shellGeometry, neckShape(trial)).paths, side);
       } catch {
         m = null;
       }
@@ -314,8 +402,21 @@ export async function createStudio(container, opts = {}) {
   shadow.rotation.x = -Math.PI / 2;
   shadow.position.y = -1.728;
 
-  function drawDesign(ctx, p, rect) {
+  /** Relief maps for a panel's image: a DST drawing carries its own; a PNG gets a soft relief once. */
+  function reliefOf(p) {
+    if (p.image?.maps) return p.image.maps;
+    if (p.imageRelief) return p.imageRelief;
+    if (p._reliefFor !== p.image) {
+      p._reliefFor = p.image;
+      p._relief = { height: imageRelief(p.image) };
+    }
+    return p._relief;
+  }
+  function drawDesign(ctx, p, rect, layer = 'colour') {
     if (!p.image || p.mode === 'edge') return;
+    const maps = layer === 'colour' ? null : reliefOf(p);
+    const source = layer === 'colour' ? p.image : layer === 'height' ? maps.height : maps.metal;
+    if (!source) return;
     ctx.save();
     ctx.beginPath();
     ctx.rect(...rect);
@@ -326,20 +427,28 @@ export async function createStudio(container, opts = {}) {
     ctx.rotate((p.angle * Math.PI) / 180);
     const dw = (p.image.width * factor * p.width) / 100;
     const dh = (p.image.height * factor * p.height) / 100;
-    ctx.drawImage(p.image, -dw / 2, -dh / 2, dw, dh);
+    if (layer !== 'colour') ctx.globalCompositeOperation = 'lighten';
+    ctx.drawImage(source, -dw / 2, -dh / 2, dw, dh);
     ctx.restore();
   }
   function paint() {
+    invalidate();
     textures.forEach((o, i) => {
-      const c = o.c;
-      const ctx = c.getContext('2d');
-      ctx.fillStyle = fabric;
-      ctx.fillRect(0, 0, c.width, c.height);
-      if (i === 0) {
-        drawDesign(ctx, panels[0], [1536, 0, 512, 1024]);
-        drawDesign(ctx, panels[3], [512, 0, 1024, 1024]);
-      } else drawDesign(ctx, panels[i], [0, 0, 2048, 1024]);
-      o.t.needsUpdate = true;
+      for (const [canvasKey, textureKey, layer, ground] of [
+        ['c', 't', 'colour', fabric],
+        ['hc', 'ht', 'height', '#000'],
+        ['mc', 'mt', 'metal', '#000'],
+      ]) {
+        const c = o[canvasKey];
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = ground;
+        ctx.fillRect(0, 0, c.width, c.height);
+        if (i === 0) {
+          drawDesign(ctx, panels[0], [1536, 0, 512, 1024], layer);
+          drawDesign(ctx, panels[3], [512, 0, 1024, 1024], layer);
+        } else drawDesign(ctx, panels[i], [0, 0, 2048, 1024], layer);
+        o[textureKey].needsUpdate = true;
+      }
     });
     refreshUploads();
   }
@@ -520,16 +629,24 @@ export async function createStudio(container, opts = {}) {
     const w = container.clientWidth || 1;
     const h = container.clientHeight || 1;
     renderer.setSize(w, h, false);
+    studioLook.setSize(w, h, pixelRatio);
     camera.aspect = w / h;
     // Portrait screens: step back so the sleeves stay in view.
     camera.fov = w / h < 0.75 ? 44 : 34;
     camera.updateProjectionMatrix();
+    invalidate();
   }
   const ro = new ResizeObserver(resize);
   ro.observe(container);
   resize();
 
-  const setFabricColors = () => hemMaterials.forEach((m) => m.color.set(fabric).lerp(new THREE.Color('#ffffff'), 0.035));
+  const setFabricColors = () => {
+    hemMaterials.forEach((m) => {
+      m.color.set(fabric).multiplyScalar(0.82);
+      m.sheenColor.set(fabric).lerp(new THREE.Color('#ffffff'), 0.35);
+    });
+    cloth.forEach((m) => m.sheenColor.set(fabric).lerp(new THREE.Color('#ffffff'), 0.35));
+  };
   updateSize();
   updateBorders();
   paint();
@@ -540,15 +657,21 @@ export async function createStudio(container, opts = {}) {
     status('3D graphics paused. Reload this page to reconnect.', true);
   });
   let last = performance.now();
+  let lastView = '';
   renderer.setAnimationLoop((now) => {
     if (auto) azimuth += Math.min((now - last) / 1000, 0.05) * 0.35;
     last = now;
+    const viewKey = `${azimuth},${elevation},${distance}`;
+    if (!dirty && !editSide && viewKey === lastView) return;
+    dirty = false;
+    lastView = viewKey;
     camera.position.set(Math.sin(azimuth) * distance * Math.cos(elevation), distance * Math.sin(elevation) - 0.12, Math.cos(azimuth) * distance * Math.cos(elevation));
     camera.lookAt(0, -0.12, 0);
     camera.updateMatrixWorld();
     positionHandles();
-    renderer.render(scene, camera);
+    studioLook.render();
   });
+  enableShadows(model);
 
   // ---------------------------------------------------------------- API
 
@@ -559,12 +682,14 @@ export async function createStudio(container, opts = {}) {
     getFabric: () => fabric,
     setFabric(color) {
       fabric = color;
+      invalidate();
       setFabricColors();
       paint();
     },
     /** Changes sizes; neckline keys re-cut the blouse (after `delay` ms, so sliders stay smooth). */
     setSize(patch, delay = 100) {
-      const neck = Object.keys(patch).some((k) => /Height$|Width$/.test(k) && k !== 'sleeveWidth');
+      // A design neckline is sized in mm, so the bust size (width) re-cuts it too.
+      const neck = Object.keys(patch).some((k) => (/Height$|Width$/.test(k) && k !== 'sleeveWidth') || (k === 'width' && (neckProfiles.front || neckProfiles.back)));
       for (const [k, v] of Object.entries(patch)) if (k in SIZE_LIMITS) size[k] = clampSize(k, v);
       if (!neck) return void updateSize();
       clearTimeout(neckTimer);
@@ -590,11 +715,50 @@ export async function createStudio(container, opts = {}) {
       const strip = p.strip;
       if (!strip?.opening || p.mode !== 'edge' || (i !== 0 && i !== 3)) return false;
       const side = i === 0 ? 'front' : 'back';
+      // The neckline follows the design's own neck edge exactly.
+      if (strip.profile) {
+        const previous = { profile: neckProfiles[side], h: size[side + 'Height'], w: size[side + 'Width'] };
+        neckProfiles[side] = strip.profile;
+        size[side + 'Height'] = 100;
+        size[side + 'Width'] = 100;
+        if (!rebuildNeck()) {
+          neckProfiles[side] = previous.profile;
+          size[side + 'Height'] = previous.h;
+          size[side + 'Width'] = previous.w;
+          rebuildNeck();
+          return false;
+        }
+        opts.onSize?.({ ...size });
+        return true;
+      }
       // A full U on the front: its width is the whole opening.
       const opening = i === 0 && strip.shape === 'u' ? { width: strip.opening.width / 2, depth: strip.opening.depth } : strip.opening;
       const ok = fitNeck(side, opening);
       opts.onSize?.({ ...size });
       return ok;
+    },
+    /** Necklines taken from designs (mm profiles), for saving. */
+    getNeckProfiles: () => ({ ...neckProfiles }),
+    /** Sets (or clears, with null) a side's design neckline and re-cuts the blouse. */
+    setNeckProfile(side, profile) {
+      neckProfiles[side] = profile ?? null;
+      return rebuildNeck();
+    },
+    /** Real measurements of the blouse as shown, in cm: neck depths, front neck width, sleeve round. */
+    measurements() {
+      const front = measureNeck(currentPaths, 'front');
+      const back = measureNeck(currentPaths, 'back');
+      const cuff = currentPaths.find((p) => p.reduce((a, v) => a + v[0], 0) / p.length < -0.5);
+      let round = 0;
+      if (cuff) for (let i = 0; i < cuff.length; i++) round += Math.hypot(...cuff[i].map((v, k) => v - cuff[(i + 1) % cuff.length][k]));
+      const cm = (u) => Math.round(u * MM_PER_UNIT) / 10;
+      return {
+        bust: widthToBust(size.width),
+        frontNeckDepth: front ? cm(front.depth) : 0,
+        frontNeckWidth: front ? cm(front.width * 2 * (size.width / 100)) : 0,
+        backNeckDepth: back ? cm(back.depth) : 0,
+        sleeveRound: cm(round * (size.sleeveWidth / 100) * Math.sqrt(size.width / 100)),
+      };
     },
     /** What the design in panel i was analysed as: { shape, lengthMM, depthMM, opening } or null. */
     designInfo(i) {
@@ -603,6 +767,7 @@ export async function createStudio(container, opts = {}) {
     },
     setSampleBorder(on) {
       panels.forEach((p, i) => (p.border = Array.isArray(on) ? on[i] : on));
+      invalidate();
       updateBorders();
     },
     view(name) {
@@ -617,7 +782,7 @@ export async function createStudio(container, opts = {}) {
     editNeck: (side) => (side ? startEditing(side) : stopEditing()),
     /** PNG data URL of the current view. */
     capture() {
-      renderer.render(scene, camera);
+      studioLook.render();
       return canvas.toDataURL('image/png');
     },
     dispose() {
@@ -632,10 +797,14 @@ export async function createStudio(container, opts = {}) {
           (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => m.dispose());
         }
       });
-      textures.forEach((t) => t.t.dispose());
-      panels.forEach((p) => p.edgeTexture?.dispose());
+      textures.forEach((t) => [t.t, t.ht, t.mt].forEach((x) => x.dispose()));
+      panels.forEach(disposeMaps);
       borderTexture.dispose();
       shadowTexture.dispose();
+      weave.dispose();
+      skin.normalMap?.dispose();
+      wood.map?.dispose();
+      studioLook.dispose();
       renderer.dispose();
       canvas.remove();
       overlay.remove();

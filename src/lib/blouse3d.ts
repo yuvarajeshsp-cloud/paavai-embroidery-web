@@ -23,6 +23,12 @@ export type Part = {
   url: string;
   /** For a U-shaped DST neckline: the stitches already unwrapped into a straight strip. */
   edge_url?: string | null;
+  /** Raised-thread relief for `url` / `edge_url` (lossless PNG, see realism.packRelief). */
+  relief_url?: string | null;
+  edge_relief_url?: string | null;
+  /** A DST's size along its edge and across it, in mm (for true-size sleeve borders). */
+  length_mm?: number | null;
+  depth_mm?: number | null;
   kind: 'png' | 'dst';
   /** 'edge' follows the blouse edge (neckline or sleeve cuff); 'free' places it on the panel. */
   mode: 'edge' | 'free';
@@ -35,15 +41,27 @@ export type Part = {
   name?: string;
 };
 
+/** A neckline cut along a neck design's inner satin edge: depth (mm) at each distance (mm) from the centre line. */
+export type NeckProfile = { halfWidth: number; points: [number, number][] };
+
 export type Blouse3D = {
   v: 2;
   /** Default fabric colour; visitors can try others. */
   color: string;
   size: Size;
   parts: Partial<Record<PartKey, Part>>;
+  /** Necklines taken from the front/back neck designs. */
+  neck?: { front?: NeckProfile | null; back?: NeckProfile | null };
 };
 
-export const DEFAULT_SIZE: Size = { width: 100, length: 100, sleeve: 100, sleeveWidth: 100, frontHeight: 100, frontWidth: 100, backHeight: 100, backWidth: 100 };
+const parseProfile = (v: unknown): NeckProfile | null => {
+  const p = v as NeckProfile | null;
+  if (!p || !(p.halfWidth > 0) || !Array.isArray(p.points) || p.points.length < 3) return null;
+  const points = p.points.filter((q) => Array.isArray(q) && q.length === 2 && q.every((n) => Number.isFinite(n) && n >= 0 && n < 1000));
+  return points.length >= 3 ? { halfWidth: Math.min(400, p.halfWidth), points } : null;
+};
+
+export const DEFAULT_SIZE: Size = { width: 100, length: 100, sleeve: 100, sleeveWidth: 86, frontHeight: 100, frontWidth: 100, backHeight: 100, backWidth: 100 };
 
 export const PARTS: { key: PartKey; en: string; ta: string }[] = [
   { key: 'front', en: 'Front (right side)', ta: 'முன்பக்கம் (வலது)' },
@@ -69,7 +87,7 @@ const num = (v: unknown, lo: number, hi: number, fallback: number) => {
   return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fallback;
 };
 const SIZE_RANGE: Record<keyof Size, [number, number]> = {
-  width: [85, 120],
+  width: [75, 135],
   length: [85, 120],
   sleeve: [75, 135],
   sleeveWidth: [80, 125],
@@ -96,6 +114,10 @@ export function parseBlouse3D(raw: unknown): Blouse3D | null {
     parts[key] = {
       url: p.url,
       edge_url: typeof p.edge_url === 'string' && p.edge_url ? p.edge_url : null,
+      relief_url: typeof p.relief_url === 'string' && p.relief_url ? p.relief_url : null,
+      edge_relief_url: typeof p.edge_relief_url === 'string' && p.edge_relief_url ? p.edge_relief_url : null,
+      length_mm: Number(p.length_mm) > 0 ? Number(p.length_mm) : null,
+      depth_mm: Number(p.depth_mm) > 0 ? Number(p.depth_mm) : null,
       kind: p.kind === 'dst' ? 'dst' : 'png',
       mode: p.mode === 'free' ? 'free' : 'edge',
       layout: p.layout === 'u' || p.layout === 'straight' || p.layout === 'half' ? p.layout : 'auto',
@@ -108,9 +130,16 @@ export function parseBlouse3D(raw: unknown): Blouse3D | null {
     };
   }
   if (!Object.keys(parts).length) return null;
-  return { v: 2, color: typeof r.color === 'string' && /^#[0-9a-f]{6}$/i.test(r.color) ? r.color : FABRIC_COLORS[0].hex, size, parts };
+  const neck = (r.neck ?? {}) as Record<string, unknown>;
+  return {
+    v: 2,
+    color: typeof r.color === 'string' && /^#[0-9a-f]{6}$/i.test(r.color) ? r.color : FABRIC_COLORS[0].hex,
+    size,
+    parts,
+    neck: { front: parseProfile(neck.front), back: parseProfile(neck.back) },
+  };
 }
 
 /** Every stored image of a 3D view (to delete replaced files). */
 export const blouse3DUrls = (b: Blouse3D | null | undefined) =>
-  Object.values(b?.parts ?? {}).flatMap((p) => [p!.url, p!.edge_url].filter((u): u is string => !!u));
+  Object.values(b?.parts ?? {}).flatMap((p) => [p!.url, p!.edge_url, p!.relief_url, p!.edge_relief_url].filter((u): u is string => !!u));

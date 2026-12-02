@@ -58,9 +58,14 @@ type DraftPart = {
   name: string;
   image: File | HTMLCanvasElement | string;
   edge: HTMLCanvasElement | string | null;
+  /** Raised-thread relief (packed) for image / edge: a canvas to upload, a stored URL, or null. */
+  relief: HTMLCanvasElement | string | null;
+  edgeRelief: HTMLCanvasElement | string | null;
+  lengthMM: number | null;
+  depthMM: number | null;
   placement: Pick<Part, 'mode' | 'layout' | 'width' | 'height' | 'x' | 'y' | 'angle'>;
 };
-type Draft3D = { keep: Blouse3D | null } | { color: string; size: Blouse3D['size']; parts: DraftPart[] };
+type Draft3D = { keep: Blouse3D | null } | { color: string; size: Blouse3D['size']; neck: Blouse3D['neck']; parts: DraftPart[] };
 
 type Collection = {
   id: string;
@@ -248,6 +253,13 @@ async function upload3DImage(file: File | HTMLCanvasElement, code: string): Prom
   if (!blob || blob.type !== 'image/webp') blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/png'));
   if (!blob) throw new Error(`${label}: could not prepare the image`);
   return uploadBlob(blob, 'designs-3d', blob.type === 'image/webp' ? 'design.webp' : 'design.png');
+}
+
+/** Relief maps are data, not pictures: stored as lossless PNG, unscaled and without a watermark. */
+async function uploadRelief(canvas: HTMLCanvasElement): Promise<string> {
+  const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/png'));
+  if (!blob) throw new Error('Could not prepare the embroidery relief');
+  return uploadBlob(blob, 'designs-3d', 'relief.png');
 }
 
 const urls3D = blouse3DUrls;
@@ -640,7 +652,7 @@ function blouse3DField(container: HTMLElement, f: Field, value: Blouse3D | null,
         import('./studio-ui'),
       ]);
       const hooks = { onStatus: say };
-      const s = await createStudio(stage, Object.assign(hooks, { fabric: stored?.color ?? FABRIC_COLORS[0].hex, size: stored?.size, sampleBorder: false }));
+      const s = await createStudio(stage, Object.assign(hooks, { fabric: stored?.color ?? FABRIC_COLORS[0].hex, size: stored?.size, neck: stored?.neck, sampleBorder: false }));
       if (!dialog.open) return s.dispose();
       studio = s;
       if (stored) await applyBlouse3D(s, stored);
@@ -654,7 +666,19 @@ function blouse3DField(container: HTMLElement, f: Field, value: Blouse3D | null,
         neckBar,
         sources: PART_KEYS.map((k) => {
           const p = stored?.parts[k];
-          return p ? { kind: p.kind, name: p.name || 'Saved design', url: p.url, edgeUrl: p.edge_url ?? null, colors: [] } : null;
+          return p
+            ? {
+                kind: p.kind,
+                name: p.name || 'Saved design',
+                url: p.url,
+                edgeUrl: p.edge_url ?? null,
+                reliefUrl: p.relief_url ?? null,
+                edgeReliefUrl: p.edge_relief_url ?? null,
+                lengthMM: p.length_mm ?? null,
+                depthMM: p.depth_mm ?? null,
+                colors: [],
+              }
+            : null;
         }),
       });
       sources = mounted.sources;
@@ -683,7 +707,11 @@ function blouse3DField(container: HTMLElement, f: Field, value: Blouse3D | null,
   return async () => {
     if (!studio) return set({ keep: stored });
     const s = studio;
-    const [{ rasterDST }, { straightenDST }] = await Promise.all([import('../lib/studio/engine.js'), import('../lib/studio/edgefit.js')]);
+    const [{ rasterDST }, { straightenDST }, { packRelief }] = await Promise.all([
+      import('../lib/studio/engine.js'),
+      import('../lib/studio/edgefit.js'),
+      import('../lib/studio/realism.js'),
+    ]);
     const parts: DraftPart[] = [];
     PART_KEYS.forEach((key, i) => {
       const src = sources[i];
@@ -691,16 +719,27 @@ function blouse3DField(container: HTMLElement, f: Field, value: Blouse3D | null,
       const p = s.panels[i];
       let image: DraftPart['image'] = src.url ?? '';
       let edge: DraftPart['edge'] = src.edgeUrl ?? null;
+      let relief: DraftPart['relief'] = src.reliefUrl ?? null;
+      let edgeRelief: DraftPart['edgeRelief'] = src.edgeReliefUrl ?? null;
+      let lengthMM = src.lengthMM ?? null;
+      let depthMM = src.depthMM ?? null;
       let layout = p.layout as Part['layout'];
       if (src.file && src.dst) {
         // DST: keep only pictures of the stitches: as drawn, and straightened along its edge for edge fitting.
-        image = rasterDST(src.dst, src.colors);
+        const drawn = rasterDST(src.dst, src.colors);
+        image = drawn;
         const strip = p.strip ?? straightenDST(src.dst, src.colors, p.layout);
         layout = strip.shape as Part['layout'];
         edge = strip.canvas;
+        // Relief only for the placement in use (≈ 0.3–0.5 MB each); the other falls back to an automatic relief.
+        relief = p.mode === 'free' ? packRelief((drawn as HTMLCanvasElement & { maps: Parameters<typeof packRelief>[0] }).maps) : null;
+        edgeRelief = p.mode === 'edge' ? packRelief(strip.maps) : null;
+        lengthMM = Math.round(strip.lengthMM * 10) / 10;
+        depthMM = Math.round(strip.depthMM * 10) / 10;
       } else if (src.file) {
         image = src.file;
-        edge = null;
+        edge = relief = edgeRelief = null;
+        lengthMM = depthMM = null;
       }
       parts.push({
         key,
@@ -708,10 +747,14 @@ function blouse3DField(container: HTMLElement, f: Field, value: Blouse3D | null,
         name: src.name,
         image,
         edge,
+        relief,
+        edgeRelief,
+        lengthMM,
+        depthMM,
         placement: { mode: p.mode as Part['mode'], layout, width: p.width, height: p.height, x: p.x, y: p.y, angle: p.angle },
       });
     });
-    set(parts.length ? { color: s.getFabric(), size: s.getSize(), parts } : null);
+    set(parts.length ? { color: s.getFabric(), size: s.getSize(), neck: s.getNeckProfiles(), parts } : null);
   };
 }
 
@@ -998,9 +1041,11 @@ async function finish3D(code: string, draft: Draft3D | null): Promise<Blouse3D |
   for (const p of draft.parts) {
     const url = typeof p.image === 'string' ? p.image : await upload3DImage(p.image, code);
     const edge = typeof p.edge === 'string' || p.edge === null ? p.edge : await upload3DImage(p.edge, code);
-    parts[p.key] = { url, edge_url: edge, kind: p.kind, name: p.name, ...p.placement };
+    const relief = typeof p.relief === 'string' || p.relief === null ? p.relief : await uploadRelief(p.relief);
+    const edgeRelief = typeof p.edgeRelief === 'string' || p.edgeRelief === null ? p.edgeRelief : await uploadRelief(p.edgeRelief);
+    parts[p.key] = { url, edge_url: edge, relief_url: relief, edge_relief_url: edgeRelief, length_mm: p.lengthMM, depth_mm: p.depthMM, kind: p.kind, name: p.name, ...p.placement };
   }
-  return Object.keys(parts).length ? { v: 2, color: draft.color, size: draft.size, parts } : null;
+  return Object.keys(parts).length ? { v: 2, color: draft.color, size: draft.size, neck: draft.neck, parts } : null;
 }
 
 /** Uploads new photos (watermarked with the design's code) and returns the final URL list. */

@@ -1,7 +1,7 @@
 // Blouse Studio controls (colour, size, necklines, the four embroidery
 // panels with PNG/DST upload and placement) for a running studio engine.
 // Shared by the public /studio page and the 3D editor in /admin.
-import { DST_PALETTE, PANEL_VIEW, PART_KEYS, PLACEMENT_DEFAULTS, SIZE_LIMITS, SIZE_PRESETS, rasterDST } from '../lib/studio/engine.js';
+import { DEFAULT_SIZE, DST_PALETTE, PANEL_VIEW, PART_KEYS, PLACEMENT_DEFAULTS, SIZE_LIMITS, bustToWidth, rasterDST, widthToBust } from '../lib/studio/engine.js';
 import { parseDST } from '../lib/studio/dst.js';
 import type { Studio } from './blouse3d-viewer';
 import type { Strings } from '../i18n/strings';
@@ -18,6 +18,10 @@ export type Source = {
   colors: string[];
   url?: string;
   edgeUrl?: string | null;
+  reliefUrl?: string | null;
+  edgeReliefUrl?: string | null;
+  lengthMM?: number | null;
+  depthMM?: number | null;
 };
 
 /** Engine callbacks the controls listen to; pass the same object to createStudio. */
@@ -92,7 +96,6 @@ export function mountStudioControls(root: HTMLElement, studio: Studio, o: Option
     const out = h('output', { for: id(key) }, `${input.value}%`);
     input.addEventListener('input', () => {
       out.textContent = `${input.value}%`;
-      if (key in SIZE_PRESETS.regular) preset.value = 'custom';
       if (/^(front|back)/.test(key)) studio.view(key.startsWith('front') ? 'front' : 'back');
       studio.setSize({ [key]: Number(input.value) });
       changed();
@@ -106,26 +109,37 @@ export function mountStudioControls(root: HTMLElement, studio: Studio, o: Option
       s.out.textContent = `${size[k]}%`;
     }
   };
-  o.hooks.onSize = syncSliders;
 
-  const preset = h(
+  // Bust size in inches sets the form's width; designs are fitted at real size from it.
+  const BUSTS = [28, 30, 32, 34, 36, 38, 40, 42, 44];
+  const bust = h(
     'select',
-    { id: id('preset') },
-    ...(['compact', 'regular', 'full', 'custom'] as const).map((k) => h('option', { value: k, disabled: k === 'custom' }, L.presets[k])),
+    { id: id('bust') },
+    ...BUSTS.map((b) => h('option', { value: String(b) }, fill(L.bustOption, { inches: b, cm: Math.round(b * 2.54) }))),
   );
-  const matchPreset = () => {
-    const size = studio.getSize();
-    const found = Object.entries(SIZE_PRESETS).find(([, p]) => Object.entries(p).every(([k, v]) => size[k] === v));
-    preset.value = found?.[0] ?? 'custom';
+  const measures = h('p', { class: 'stu-measures', 'aria-live': 'polite' });
+  const showMeasures = () => {
+    const m = studio.measurements();
+    measures.textContent = fill(L.measures, { front: m.frontNeckDepth.toFixed(1), back: m.backNeckDepth.toFixed(1), round: m.sleeveRound.toFixed(1) });
   };
-  matchPreset();
-  preset.addEventListener('change', () => {
-    const p = SIZE_PRESETS[preset.value as keyof typeof SIZE_PRESETS];
-    if (!p) return;
-    studio.setSize(p);
+  const syncBust = () => {
+    const b = widthToBust(studio.getSize().width);
+    if (!BUSTS.includes(b)) bust.append(h('option', { value: String(b) }, fill(L.bustOption, { inches: b, cm: Math.round(b * 2.54) })));
+    bust.value = String(b);
+  };
+  syncBust();
+  bust.addEventListener('change', () => {
+    studio.setSize({ width: bustToWidth(Number(bust.value)) });
     syncSliders(studio.getSize());
     changed();
   });
+  const matchPreset = syncBust;
+  const syncAll = (size: Record<string, number>) => {
+    syncSliders(size);
+    syncBust();
+    showMeasures();
+  };
+  o.hooks.onSize = syncAll;
 
   const neckButton = (side: 'front' | 'back') => {
     const b = h('button', { type: 'button', class: 'stu-btn stu-btn--small' }, L.dragNeck);
@@ -135,7 +149,9 @@ export function mountStudioControls(root: HTMLElement, studio: Studio, o: Option
   const resetSize = h('button', { type: 'button', class: 'stu-btn stu-btn--small' }, L.reset);
   resetSize.addEventListener('click', () => {
     studio.editNeck(null);
-    studio.setSize({ ...SIZE_PRESETS.regular, sleeveWidth: 100, frontHeight: 100, frontWidth: 100, backHeight: 100, backWidth: 100 }, 0);
+    studio.setNeckProfile('front', null);
+    studio.setNeckProfile('back', null);
+    studio.setSize({ ...DEFAULT_SIZE }, 0);
     syncSliders(studio.getSize());
     matchPreset();
     changed();
@@ -373,8 +389,8 @@ export function mountStudioControls(root: HTMLElement, studio: Studio, o: Option
       'section',
       { class: 'stu-section' },
       h('h3', {}, L.size),
-      h('div', { class: 'stu-field' }, h('label', { for: id('preset') }, L.preset), preset),
-      ...(['width', 'length', 'sleeve', 'sleeveWidth'] as const).map((k) => slider(k, L.sizes[k])),
+      h('div', { class: 'stu-field' }, h('label', { for: id('bust') }, L.bust), bust),
+      ...(['length', 'sleeve', 'sleeveWidth'] as const).map((k) => slider(k, L.sizes[k])),
       h('h3', {}, L.frontNeck),
       neckButton('front'),
       slider('frontHeight', L.neckHeight),
@@ -384,6 +400,7 @@ export function mountStudioControls(root: HTMLElement, studio: Studio, o: Option
       slider('backHeight', L.neckHeight),
       slider('backWidth', L.neckWidth),
       h('p', { class: 'stu-sub' }, L.neckHint),
+      measures,
       resetSize,
       h('p', { class: 'stu-sub' }, L.sizeNote),
     ),
@@ -400,6 +417,7 @@ export function mountStudioControls(root: HTMLElement, studio: Studio, o: Option
   );
   renderSlots();
   renderPanel();
+  showMeasures();
 
   return { sources, selected: () => selected };
 }

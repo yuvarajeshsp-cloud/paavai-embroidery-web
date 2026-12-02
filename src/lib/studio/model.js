@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { MeshoptDecoder } from 'meshoptimizer/decoder';
 
-export const MANNEQUIN_URL = '/3d/mannequin.bin?v=1';
+export const MANNEQUIN_URL = '/3d/mannequin.bin?v=2';
 
 let cache = null;
 

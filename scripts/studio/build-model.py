@@ -10,6 +10,11 @@ from pathlib import Path
 OUT=Path(__file__).resolve().parent/'out'
 OUT.mkdir(exist_ok=True)
 
+# Arms hang ARM_TILT degrees from vertical. 24° leaves a real space between
+# arm and body below the armpit (the original 16° left them touching).
+ARM_TILT=24
+ARM_AXIS=np.array([np.sin(np.radians(ARM_TILT)),-np.cos(np.radians(ARM_TILT))])
+
 def smin(a,b,k=.14):
  h=np.maximum(k-np.abs(a-b),0)/k
  return np.minimum(a,b)-h*h*k*.25
@@ -39,13 +44,16 @@ def field(p):
   shoulder=ell(x,y,z,(sign*.64,.65,-.005),(.295,.235,.265))
   d=smin(d,shoulder,.16)
   # A single tapered upper arm, smoothly joined to the shoulder volume.
-  root=np.array([sign*.76,.60,0]);axis=np.array([sign*.28,-.96,0]);axis/=np.linalg.norm(axis)
+  root=np.array([sign*.76,.60,0]);axis=np.array([sign*ARM_AXIS[0],ARM_AXIS[1],0]);axis/=np.linalg.norm(axis)
   delta=p-root;t=np.sum(delta*axis,axis=-1);q=delta-t[...,None]*axis
   radius=.235-.030*np.clip(t,0,.9)/.9
   arm=np.sqrt(np.sum(q*q,axis=-1))-radius
   arm=smax(arm,-.16-t,.07)
   arm=smax(arm,t-.88,.060)
-  d=smin(d,arm,.15)
+  # Smooth where the arm meets the shoulder, tight below the armpit, so the
+  # arm (and the sleeve over it) separates from the side of the body.
+  kArm=.035+.115*(1-np.clip((t+.02)/.27,0,1))
+  d=smin(d,arm,kArm)
  neckRadius=.185+.025*np.clip((1.24-y)/.40,0,1)
  neck=(np.sqrt((x/1.04)**2+(z+.012)**2)-neckRadius)
  neck=smax(neck,.79-y,.065)
@@ -94,7 +102,7 @@ def cut_value(p,kind):
   rear=.025+1.05*(abs(x)/.44)**4
   return front*(1-back)+rear*back-y
  sign=-1 if x<0 else 1
- axis=np.array([sign*.28,-.96,0]);axis/=np.linalg.norm(axis)
+ axis=np.array([sign*ARM_AXIS[0],ARM_AXIS[1],0]);axis/=np.linalg.norm(axis)
  t=np.dot(p-np.array([sign*.76,.60,0]),axis)
  return max(.62-t,.69-abs(x))
 
@@ -178,7 +186,7 @@ def packed(v,f,iscloth):
     if us.max()-us.min()>.5:us=np.where(us<.5,us+1,us)
     uvs=np.stack([us,(pts[:,1]+.66)/1.69],axis=1)
    else:
-    sign=-1 if mat==1 else 1;axis=np.array([sign*.28,-.96,0]);axis/=np.linalg.norm(axis);radial=np.array([.96,sign*.28,0]);q=pts-np.array([sign*.76,.60,0]);t=q@axis
+    sign=-1 if mat==1 else 1;axis=np.array([sign*ARM_AXIS[0],ARM_AXIS[1],0]);axis/=np.linalg.norm(axis);radial=np.array([-axis[1],axis[0],0]);q=pts-np.array([sign*.76,.60,0]);t=q@axis
     us=(np.arctan2(q@radial,q[:,2])/(2*np.pi))%1
     if us.max()-us.min()>.5:us=np.where(us<.5,us+1,us)
     uvs=np.stack([us,1-t/.64],axis=1)
