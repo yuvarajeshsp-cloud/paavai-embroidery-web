@@ -65,7 +65,7 @@ type DraftPart = {
   depthMM: number | null;
   placement: Pick<Part, 'mode' | 'layout' | 'width' | 'height' | 'x' | 'y' | 'angle'>;
 };
-type Draft3D = { keep: Blouse3D | null } | { color: string; size: Blouse3D['size']; parts: DraftPart[] };
+type Draft3D = { keep: Blouse3D | null } | { color: string; size: Blouse3D['size']; neck: Blouse3D['neck']; parts: DraftPart[] };
 
 type Collection = {
   id: string;
@@ -652,7 +652,7 @@ function blouse3DField(container: HTMLElement, f: Field, value: Blouse3D | null,
         import('./studio-ui'),
       ]);
       const hooks = { onStatus: say };
-      const s = await createStudio(stage, Object.assign(hooks, { fabric: stored?.color ?? FABRIC_COLORS[0].hex, size: stored?.size, sampleBorder: false }));
+      const s = await createStudio(stage, Object.assign(hooks, { fabric: stored?.color ?? FABRIC_COLORS[0].hex, size: stored?.size, neck: stored?.neck, sampleBorder: false }));
       if (!dialog.open) return s.dispose();
       studio = s;
       if (stored) await applyBlouse3D(s, stored);
@@ -754,7 +754,7 @@ function blouse3DField(container: HTMLElement, f: Field, value: Blouse3D | null,
         placement: { mode: p.mode as Part['mode'], layout, width: p.width, height: p.height, x: p.x, y: p.y, angle: p.angle },
       });
     });
-    set(parts.length ? { color: s.getFabric(), size: s.getSize(), parts } : null);
+    set(parts.length ? { color: s.getFabric(), size: s.getSize(), neck: s.getNeckProfiles(), parts } : null);
   };
 }
 
@@ -1045,7 +1045,7 @@ async function finish3D(code: string, draft: Draft3D | null): Promise<Blouse3D |
     const edgeRelief = typeof p.edgeRelief === 'string' || p.edgeRelief === null ? p.edgeRelief : await uploadRelief(p.edgeRelief);
     parts[p.key] = { url, edge_url: edge, relief_url: relief, edge_relief_url: edgeRelief, length_mm: p.lengthMM, depth_mm: p.depthMM, kind: p.kind, name: p.name, ...p.placement };
   }
-  return Object.keys(parts).length ? { v: 2, color: draft.color, size: draft.size, parts } : null;
+  return Object.keys(parts).length ? { v: 2, color: draft.color, size: draft.size, neck: draft.neck, parts } : null;
 }
 
 /** Uploads new photos (watermarked with the design's code) and returns the final URL list. */

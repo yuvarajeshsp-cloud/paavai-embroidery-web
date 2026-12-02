@@ -41,12 +41,24 @@ export type Part = {
   name?: string;
 };
 
+/** A neckline cut along a neck design's inner satin edge: depth (mm) at each distance (mm) from the centre line. */
+export type NeckProfile = { halfWidth: number; points: [number, number][] };
+
 export type Blouse3D = {
   v: 2;
   /** Default fabric colour; visitors can try others. */
   color: string;
   size: Size;
   parts: Partial<Record<PartKey, Part>>;
+  /** Necklines taken from the front/back neck designs. */
+  neck?: { front?: NeckProfile | null; back?: NeckProfile | null };
+};
+
+const parseProfile = (v: unknown): NeckProfile | null => {
+  const p = v as NeckProfile | null;
+  if (!p || !(p.halfWidth > 0) || !Array.isArray(p.points) || p.points.length < 3) return null;
+  const points = p.points.filter((q) => Array.isArray(q) && q.length === 2 && q.every((n) => Number.isFinite(n) && n >= 0 && n < 1000));
+  return points.length >= 3 ? { halfWidth: Math.min(400, p.halfWidth), points } : null;
 };
 
 export const DEFAULT_SIZE: Size = { width: 100, length: 100, sleeve: 100, sleeveWidth: 82, frontHeight: 100, frontWidth: 100, backHeight: 100, backWidth: 100 };
@@ -118,7 +130,14 @@ export function parseBlouse3D(raw: unknown): Blouse3D | null {
     };
   }
   if (!Object.keys(parts).length) return null;
-  return { v: 2, color: typeof r.color === 'string' && /^#[0-9a-f]{6}$/i.test(r.color) ? r.color : FABRIC_COLORS[0].hex, size, parts };
+  const neck = (r.neck ?? {}) as Record<string, unknown>;
+  return {
+    v: 2,
+    color: typeof r.color === 'string' && /^#[0-9a-f]{6}$/i.test(r.color) ? r.color : FABRIC_COLORS[0].hex,
+    size,
+    parts,
+    neck: { front: parseProfile(neck.front), back: parseProfile(neck.back) },
+  };
 }
 
 /** Every stored image of a 3D view (to delete replaced files). */

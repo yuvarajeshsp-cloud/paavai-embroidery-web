@@ -199,7 +199,30 @@ export async function createStudio(container, opts = {}) {
 
   // The blouse is the full shell cut at the current necklines.
   const shellGeometry = geometries.shell;
-  const first = PaavaiShape.build(THREE, shellGeometry, size);
+  // Necklines taken from neck designs (mm profiles: { halfWidth, points: [[x, depth]] }), per side.
+  const neckProfiles = { front: opts.neck?.front ?? null, back: opts.neck?.back ?? null };
+  /** Height of the shoulder line at |x| on one side (rest units), from the shell. */
+  function shoulderTop(side, ax) {
+    const pos = shellGeometry.attributes.position.array;
+    let top = -Infinity;
+    for (let i = 0; i < pos.length; i += 3) {
+      const z = pos[i + 2];
+      if ((side === 'front' ? z < -0.02 : z > 0.02) || Math.abs(z) > 0.12) continue;
+      if (Math.abs(Math.abs(pos[i]) - ax) < 0.02) top = Math.max(top, pos[i + 1]);
+    }
+    return Number.isFinite(top) ? top : 0.9;
+  }
+  /** A design's neck profile in rest model units, scaled by the side's neckline sliders (100 % = the design). */
+  function profileUnits(side, prof) {
+    if (!prof) return null;
+    const sw = size[side + 'Width'] / 100;
+    const sh = 1 + (100 - size[side + 'Height']) / 100;
+    const kx = (MM_PER_UNIT * (size.width / 100)) / sw;
+    const w = prof.halfWidth / kx;
+    return { top: shoulderTop(side, w), w, xs: prof.points.map((p) => p[0] / kx), ds: prof.points.map((p) => (p[1] * sh) / MM_PER_UNIT) };
+  }
+  const neckShape = (s = size) => ({ ...s, frontProfile: profileUnits('front', neckProfiles.front), backProfile: profileUnits('back', neckProfiles.back) });
+  const first = PaavaiShape.build(THREE, shellGeometry, neckShape());
   const blouseMesh = mesh(first.geometry, cloth);
   resizable.push(blouseMesh);
   let currentPaths = first.paths;
@@ -261,6 +284,8 @@ export async function createStudio(container, opts = {}) {
             width: p.width,
             shift: p.x,
             trueLength: (i === 1 || i === 2) && (p.strip?.lengthMM || p.lengthMM) ? (p.strip?.lengthMM || p.lengthMM) / (MM_PER_UNIT * sleeveScale) : 0,
+            // A plain gap at the underarm seam, as on a stitched sleeve (4 cm).
+            seamGap: i === 1 || i === 2 ? 40 / (MM_PER_UNIT * sleeveScale) : 0,
           }
         : { bandWidth: (0.14 * p.height) / 100, inset: 0.012 + Math.max(0, p.y) * 0.001, width: p.width, shift: p.x },
     );
@@ -291,7 +316,7 @@ export async function createStudio(container, opts = {}) {
   let appliedNeck = { frontHeight: size.frontHeight, frontWidth: size.frontWidth, backHeight: size.backHeight, backWidth: size.backWidth };
   function rebuildNeck() {
     try {
-      const cut = PaavaiShape.build(THREE, shellGeometry, size);
+      const cut = PaavaiShape.build(THREE, shellGeometry, neckShape());
       const obsolete = new Set([...hems, ...borders]);
       for (const old of obsolete) {
         model.remove(old);
@@ -347,7 +372,7 @@ export async function createStudio(container, opts = {}) {
     for (let round = 0; round < 5; round++) {
       let m;
       try {
-        m = measureNeck(PaavaiShape.build(THREE, shellGeometry, trial).paths, side);
+        m = measureNeck(PaavaiShape.build(THREE, shellGeometry, neckShape(trial)).paths, side);
       } catch {
         m = null;
       }
@@ -663,7 +688,8 @@ export async function createStudio(container, opts = {}) {
     },
     /** Changes sizes; neckline keys re-cut the blouse (after `delay` ms, so sliders stay smooth). */
     setSize(patch, delay = 100) {
-      const neck = Object.keys(patch).some((k) => /Height$|Width$/.test(k) && k !== 'sleeveWidth');
+      // A design neckline is sized in mm, so the bust size (width) re-cuts it too.
+      const neck = Object.keys(patch).some((k) => (/Height$|Width$/.test(k) && k !== 'sleeveWidth') || (k === 'width' && (neckProfiles.front || neckProfiles.back)));
       for (const [k, v] of Object.entries(patch)) if (k in SIZE_LIMITS) size[k] = clampSize(k, v);
       if (!neck) return void updateSize();
       clearTimeout(neckTimer);
@@ -689,11 +715,34 @@ export async function createStudio(container, opts = {}) {
       const strip = p.strip;
       if (!strip?.opening || p.mode !== 'edge' || (i !== 0 && i !== 3)) return false;
       const side = i === 0 ? 'front' : 'back';
+      // The neckline follows the design's own neck edge exactly.
+      if (strip.profile) {
+        const previous = { profile: neckProfiles[side], h: size[side + 'Height'], w: size[side + 'Width'] };
+        neckProfiles[side] = strip.profile;
+        size[side + 'Height'] = 100;
+        size[side + 'Width'] = 100;
+        if (!rebuildNeck()) {
+          neckProfiles[side] = previous.profile;
+          size[side + 'Height'] = previous.h;
+          size[side + 'Width'] = previous.w;
+          rebuildNeck();
+          return false;
+        }
+        opts.onSize?.({ ...size });
+        return true;
+      }
       // A full U on the front: its width is the whole opening.
       const opening = i === 0 && strip.shape === 'u' ? { width: strip.opening.width / 2, depth: strip.opening.depth } : strip.opening;
       const ok = fitNeck(side, opening);
       opts.onSize?.({ ...size });
       return ok;
+    },
+    /** Necklines taken from designs (mm profiles), for saving. */
+    getNeckProfiles: () => ({ ...neckProfiles }),
+    /** Sets (or clears, with null) a side's design neckline and re-cuts the blouse. */
+    setNeckProfile(side, profile) {
+      neckProfiles[side] = profile ?? null;
+      return rebuildNeck();
     },
     /** Real measurements of the blouse as shown, in cm: neck depths, front neck width, sleeve round. */
     measurements() {

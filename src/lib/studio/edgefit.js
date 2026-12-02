@@ -290,13 +290,57 @@ export function straightenDST(original, colors, forced) {
   // Raised threads, satin direction and zari for the same strip.
   const maps = stitchMaps(canvas.width, canvas.height, segments, ctx.lineWidth);
 
+  // The design's neck edge as a line from the centre (bottom) to the shoulder end:
+  // [distance from the centre line, depth below the top] in mm. A U's two
+  // halves are averaged (necklines are symmetric).
+  let profile = null;
+  if (shape === 'u' || shape === 'half') {
+    const [x0, y0] = rough[0];
+    const [x1, y1] = rough.at(-1);
+    const cx = shape === 'u' ? (x0 + x1) / 2 : x1;
+    const top = shape === 'u' ? Math.min(y0, y1) : y0;
+    const N = 64;
+    const half = (pts) => {
+      const cum = [0];
+      for (let k = 1; k < pts.length; k++) cum.push(cum[k - 1] + Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]));
+      const total = cum.at(-1) || 1;
+      const out = [];
+      let j = 0;
+      for (let k = 0; k <= N; k++) {
+        const at = (k / N) * total;
+        while (j < cum.length - 2 && cum[j + 1] < at) j++;
+        const t = (at - cum[j]) / (cum[j + 1] - cum[j] || 1);
+        const x = pts[j][0] + (pts[j + 1][0] - pts[j][0]) * t;
+        const y = pts[j][1] + (pts[j + 1][1] - pts[j][1]) * t;
+        out.push([Math.abs(x - cx), Math.max(0, y - top)]);
+      }
+      return out;
+    };
+    let line;
+    if (shape === 'u') {
+      let k = 0;
+      rough.forEach((p, i) => {
+        if (p[1] > rough[k][1]) k = i;
+      });
+      const a = half(rough.slice(0, k + 1).reverse());
+      const b = half(rough.slice(k));
+      line = a.map((p, i) => [(p[0] + b[i][0]) / 2, (p[1] + b[i][1]) / 2]);
+    } else line = half(rough.slice().reverse());
+    // Light smoothing of the inside points; the centre and the shoulder end stay put.
+    for (let round = 0; round < 2; round++)
+      line = line.map((p, i) => (i === 0 || i === line.length - 1 ? p : [(line[i - 1][0] + 2 * p[0] + line[i + 1][0]) / 4, (line[i - 1][1] + 2 * p[1] + line[i + 1][1]) / 4]));
+    line[0][0] = 0;
+    line[line.length - 1][1] = 0;
+    const halfWidth = line[line.length - 1][0];
+    profile = { halfWidth: halfWidth / 10, points: line.map(([x, d]) => [x / 10, d / 10]) };
+  }
   let opening = null;
   if (shape === 'u' || shape === 'half') {
     const [sx, sy] = rough[0];
     const [ex, ey] = rough.at(-1);
     opening = shape === 'u' ? { width: Math.abs(ex - sx) / 10, depth: (Math.max(...rough.map((p) => p[1])) - Math.min(sy, ey)) / 10 } : { width: Math.abs(ex - sx) / 10, depth: Math.abs(ey - sy) / 10 };
   }
-  return { canvas, maps, shape, mirror, turns: auto.turns, lengthMM, depthMM, opening };
+  return { canvas, maps, shape, mirror, turns: auto.turns, lengthMM, depthMM, opening, profile };
 }
 
 /**

@@ -54,7 +54,7 @@ export async function applyBlouse3D(studio: Studio, cfg: Blouse3D, resolveUrl: (
 }
 
 export async function createViewer(container: HTMLElement, cfg: Blouse3D, opts: { autoRotate?: boolean; resolveUrl?: (url: string) => string } = {}) {
-  const studio = await createStudio(container, { fabric: cfg.color, size: cfg.size, sampleBorder: false, autoRotate: opts.autoRotate ?? true });
+  const studio = await createStudio(container, { fabric: cfg.color, size: cfg.size, neck: cfg.neck, sampleBorder: false, autoRotate: opts.autoRotate ?? true });
   await applyBlouse3D(studio, cfg, opts.resolveUrl);
   return {
     studio,

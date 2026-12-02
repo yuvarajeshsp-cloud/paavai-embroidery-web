@@ -25,7 +25,9 @@ makeBorders(THREE,geometry,paths,material,options=null){
  const pos=geometry.attributes.position.array,norm=geometry.attributes.normal.array,cell=.065,grid=new Map();
  const key=(x,y,z)=>`${x},${y},${z}`;
  for(let i=0;i<pos.length;i+=3){const k=key(Math.floor(pos[i]/cell),Math.floor(pos[i+1]/cell),Math.floor(pos[i+2]/cell));if(!grid.has(k))grid.set(k,[]);grid.get(k).push(i);}
- function nearest(p){let best=-1,min=Infinity;const x=Math.floor(p.x/cell),y=Math.floor(p.y/cell),z=Math.floor(p.z/cell);for(let a=-1;a<=1;a++)for(let b=-1;b<=1;b++)for(let c=-1;c<=1;c++){const list=grid.get(key(x+a,y+b,z+c));if(!list)continue;for(const i of list){const d=(pos[i]-p.x)**2+(pos[i+1]-p.y)**2+(pos[i+2]-p.z)**2;if(d<min){min=d;best=i;}}}if(best<0)throw Error('Border could not be placed on blouse surface.');return {point:new THREE.Vector3(pos[best],pos[best+1],pos[best+2]),normal:new THREE.Vector3(norm[best],norm[best+1],norm[best+2]).normalize()};}
+ function nearest(p){let best=-1,min=Infinity;const x=Math.floor(p.x/cell),y=Math.floor(p.y/cell),z=Math.floor(p.z/cell);
+ // Search the neighbouring cells, widening when a wide band reaches past a sharp corner of the neckline.
+ for(let r=1;r<=2&&best<0;r++)for(let a=-r;a<=r;a++)for(let b=-r;b<=r;b++)for(let c=-r;c<=r;c++){if(r>1&&Math.max(Math.abs(a),Math.abs(b),Math.abs(c))<r)continue;const list=grid.get(key(x+a,y+b,z+c));if(!list)continue;for(const i of list){const d=(pos[i]-p.x)**2+(pos[i+1]-p.y)**2+(pos[i+2]-p.z)**2;if(d<min){min=d;best=i;}}}if(best<0)throw Error('Border could not be placed on blouse surface.');return {point:new THREE.Vector3(pos[best],pos[best+1],pos[best+2]),normal:new THREE.Vector3(norm[best],norm[best+1],norm[best+2]).normalize()};}
  // Classify every edge: cuffs, the neck (front right / back) and the waist (never decorated).
  const edges=[];
  for(const raw of paths){
@@ -49,13 +51,20 @@ makeBorders(THREE,geometry,paths,material,options=null){
   const inners=[];let score=0;
   for(let i=0;i<path.length;i++){const tangent=path[(i+1)%path.length].clone().sub(path[(i-1+path.length)%path.length]).normalize();const n=nearest(path[i]).normal;const inner=new THREE.Vector3().crossVectors(n,tangent).normalize();score+=inner.dot(desired);inners.push(inner);}
   if(score<0)inners.forEach(v=>v.negate());
+  // Average the growth direction over neighbours so a band turns smoothly round sharp neckline corners.
+  if(options){const avg=inners.map((_,i)=>{const v=new THREE.Vector3();for(let k=-4;k<=4;k++)v.add(inners[(i+k+inners.length)%inners.length]);return v.normalize();});inners.splice(0,inners.length,...avg);}
   let arc=0;const rows=[];
   for(let i=0;i<=path.length;i++){const j=i%path.length;if(i)arc+=path[j].distanceTo(path[(j-1+path.length)%path.length]);const row=[];
-   for(let w=0;w<=4;w++){const panel=cuff?(center.x<0?1:2):(path[j].z>=0?0:3),inset=options?.[panel]?.inset??.010;const target=path[j].clone().addScaledVector(inners[j],inset+band(panel,cuff)*w/4);const near=nearest(target);const point=target.addScaledVector(near.normal,-target.clone().sub(near.point).dot(near.normal)+.0035);row.push({p:point,n:near.normal,u:arc/.22,v:w/4});}rows.push(row);}
+   for(let w=0;w<=4;w++){const panel=cuff?(center.x<0?1:2):(path[j].z>=0?0:3),inset=options?.[panel]?.inset??.010;const target=path[j].clone().addScaledVector(inners[j],inset+band(panel,cuff)*w/4);const near=nearest(target);
+    // A point that would leave the fabric (past a corner) stays next to the previous one instead.
+    if(w&&near.point.distanceTo(target)>.06){const prev=row[w-1];row.push({p:prev.p.clone(),n:prev.n,u:arc/.22,v:w/4});continue;}
+    const point=target.addScaledVector(near.normal,-target.clone().sub(near.point).dot(near.normal)+.0035);row.push({p:point,n:near.normal,u:arc/.22,v:w/4});}rows.push(row);}
   const e={cuff,center};
   for(let i=0;i<path.length;i++){const mid=path[i].clone().add(path[(i+1)%path.length]).multiplyScalar(.5);
    if(skip(e,mid))continue;
    const panel=panelOf(e,mid),b=buckets[panel];b.period=arc/.22;
+   // Sleeve designs stop short of the underarm seam (o.seamGap: plain width centred on the seam).
+   const gap=cuff?options?.[panel]?.seamGap??0:0;if(gap){const at=(rows[i][0].u*.22+rows[i+1][0].u*.22)/2;if(at<gap/2||at>arc-gap/2)continue;}
    for(let w=0;w<4;w++){const points=[rows[i][w],rows[i+1][w],rows[i][w+1],rows[i+1][w+1]],start=b.p.length/3;for(const v of points){b.p.push(v.p.x,v.p.y,v.p.z);b.n.push(v.n.x,v.n.y,v.n.z);b.uv.push(v.u,v.v);}b.idx.push(start,start+1,start+2,start+1,start+3,start+2);}}
  }
  return buckets.map((b,panel)=>{
@@ -76,12 +85,16 @@ makeBorders(THREE,geometry,paths,material,options=null){
 resizeMeshes(THREE,meshes,size){
  const smooth=(a,b,x)=>{let t=Math.max(0,Math.min(1,(x-a)/(b-a)));return t*t*(3-2*t);};
  const width=size.width/100,length=size.length/100,sleeve=size.sleeve/100,sleeveWidth=(size.sleeveWidth||100)/100;
+ // Arms swing a little away from the body (radians), opening the space under the arm.
+ const abduct=(size.armAngle??12)*Math.PI/180;
  for(const m of meshes){const g=m.geometry;if(!g.userData.restPosition){g.userData.restPosition=g.attributes.position.array.slice();g.userData.restNormal=g.attributes.normal.array.slice();}
  const rest=g.userData.restPosition,rn=g.userData.restNormal,p=g.attributes.position.array,n=g.attributes.normal.array;
  for(let i=0;i<p.length;i+=3){const x=rest[i],y=rest[i+1],z=rest[i+2],arm=smooth(.62,.88,Math.abs(x)),sign=x<0?-1:1,ax=sign*.28,ay=-.96,t=Math.max(0,(x-sign*.76)*ax+(y-.60)*ay),extension=t*(sleeve-1)*arm;
  const rawT=(x-sign*.76)*ax+(y-.60)*ay,radialX=x-sign*.76-ax*rawT,radialY=y-.60-ay*rawT,radialScale=1+arm*(sleeveWidth-1);p[i]=(x+ax*extension+radialX*(radialScale-1))*width;p[i+1]=y+ay*extension+radialY*(radialScale-1)+Math.min(0,y-.55)*(length-1)*(1-arm);p[i+2]=z*radialScale*width;
  // Preserve smooth normals across duplicate UV vertices while adapting to scale.
  let nx=rn[i],ny=rn[i+1],nz=rn[i+2],dot=nx*ax+ny*ay,stretch=1+arm*(sleeve-1);nx=(nx-ax*dot)/radialScale+ax*dot/stretch;ny=(ny-ay*dot)/radialScale+ay*dot/stretch;nz/=radialScale;nx/=width;nz/=width;ny/=1+(length-1)*(1-arm)*(y<.55?1:0);const mag=Math.hypot(nx,ny,nz)||1;n[i]=nx/mag;n[i+1]=ny/mag;n[i+2]=nz/mag;
+ // Rotate the arm (weighted from the armpit outwards) about the shoulder joint.
+ const wArm=smooth(-.05,.3,rawT)*smooth(.5,.72,Math.abs(x));if(wArm>0&&abduct){const a=sign*abduct*wArm,c=Math.cos(a),s=Math.sin(a),px=sign*.70*width,py=.62,dx=p[i]-px,dy=p[i+1]-py;p[i]=px+dx*c-dy*s;p[i+1]=py+dx*s+dy*c;const qx=n[i],qy=n[i+1];n[i]=qx*c-qy*s;n[i+1]=qx*s+qy*c;}
  }g.attributes.position.needsUpdate=true;g.attributes.normal.needsUpdate=true;g.computeBoundingSphere();}
 }
 };

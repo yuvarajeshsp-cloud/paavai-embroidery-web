@@ -149,6 +149,8 @@ export function mountStudioControls(root: HTMLElement, studio: Studio, o: Option
   const resetSize = h('button', { type: 'button', class: 'stu-btn stu-btn--small' }, L.reset);
   resetSize.addEventListener('click', () => {
     studio.editNeck(null);
+    studio.setNeckProfile('front', null);
+    studio.setNeckProfile('back', null);
     studio.setSize({ ...DEFAULT_SIZE }, 0);
     syncSliders(studio.getSize());
     matchPreset();
