@@ -26,7 +26,7 @@ export type Part = {
   kind: 'png' | 'dst';
   /** 'edge' follows the blouse edge (neckline or sleeve cuff); 'free' places it on the panel. */
   mode: 'edge' | 'free';
-  layout: 'auto' | 'straight' | 'u';
+  layout: 'auto' | 'straight' | 'u' | 'half';
   width: number;
   height: number;
   x: number;
@@ -73,10 +73,10 @@ const SIZE_RANGE: Record<keyof Size, [number, number]> = {
   length: [85, 120],
   sleeve: [75, 135],
   sleeveWidth: [80, 125],
-  frontHeight: [60, 140],
-  frontWidth: [80, 125],
-  backHeight: [60, 140],
-  backWidth: [80, 125],
+  frontHeight: [10, 140],
+  frontWidth: [45, 140],
+  backHeight: [40, 140],
+  backWidth: [45, 140],
 };
 
 /** Reads stored JSON into a complete Blouse3D, or null when it has no designs (or is an old format). */
@@ -98,7 +98,7 @@ export function parseBlouse3D(raw: unknown): Blouse3D | null {
       edge_url: typeof p.edge_url === 'string' && p.edge_url ? p.edge_url : null,
       kind: p.kind === 'dst' ? 'dst' : 'png',
       mode: p.mode === 'free' ? 'free' : 'edge',
-      layout: p.layout === 'u' || p.layout === 'straight' ? p.layout : 'auto',
+      layout: p.layout === 'u' || p.layout === 'straight' || p.layout === 'half' ? p.layout : 'auto',
       width: num(p.width, 20, 180, 100),
       height: num(p.height, 20, 200, 100),
       x: num(p.x, -50, 50, 0),

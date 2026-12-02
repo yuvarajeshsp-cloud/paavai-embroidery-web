@@ -20,11 +20,17 @@ export const SIZE_LIMITS = {
   length: [85, 120],
   sleeve: [75, 135],
   sleeveWidth: [80, 125],
-  frontHeight: [60, 140],
-  frontWidth: [80, 125],
-  backHeight: [60, 140],
-  backWidth: [80, 125],
+  // Wide enough for real neck designs (e.g. a 20 cm deep front, a narrow deep back).
+  frontHeight: [10, 140],
+  frontWidth: [45, 140],
+  backHeight: [40, 140],
+  backWidth: [45, 140],
 };
+/**
+ * Millimetres per model unit: the mannequin's bust measures 3.5 units around,
+ * taken as an 88 cm (34–35") bust. Used to fit designs at their real size.
+ */
+export const MM_PER_UNIT = 251;
 export const SIZE_PRESETS = { compact: { width: 90, length: 95, sleeve: 90 }, regular: { width: 100, length: 100, sleeve: 100 }, full: { width: 112, length: 105, sleeve: 108 } };
 export const VIEWS = { front: 0, back: Math.PI, right: -Math.PI / 2, left: Math.PI / 2 };
 /** Camera angle that shows each panel best. */
@@ -32,7 +38,8 @@ export const PANEL_VIEW = [-0.35, -1.57, 1.57, Math.PI];
 export const DST_PALETTE = ['#c8a65f', '#c27e99', '#81a186', '#ecd7a2', '#956dba', '#ab6c52'];
 export const PLACEMENT_DEFAULTS = { mode: 'edge', layout: 'auto', width: 100, height: 100, x: 0, y: 0, angle: 0 };
 
-export const blankPanel = () => ({ ...PLACEMENT_DEFAULTS, border: true, image: null, edgeImage: null, dst: null, colors: [], name: '' });
+/** One embroidery panel. `strip` and `edgeAspect` are filled in when a design is fitted along an edge. */
+export const blankPanel = () => ({ ...PLACEMENT_DEFAULTS, border: true, image: null, edgeImage: null, dst: null, colors: [], name: '', strip: null, edgeAspect: 0 });
 
 /** Draws a DST's stitches onto a canvas with the given thread colours. */
 export function rasterDST(dst, colors) {
@@ -191,7 +198,13 @@ export async function createStudio(container, opts = {}) {
           polygonOffsetUnits: -2,
         }),
     );
-    const options = panels.map((p) => ({ bandWidth: (0.14 * p.height) / 100, inset: 0.012 + Math.max(0, p.y) * 0.001, width: p.width, shift: p.x }));
+    // A DST (straightened along its own edge) keeps its proportions and its edge sits on the blouse edge;
+    // a PNG keeps the studio's fixed band, as before.
+    const options = panels.map((p) =>
+      p.strip || p.edgeImage
+        ? { aspect: p.edgeAspect, height: p.height, inset: 0.005 + Math.max(0, p.y) * 0.001, width: p.width, shift: p.x }
+        : { bandWidth: (0.14 * p.height) / 100, inset: 0.012 + Math.max(0, p.y) * 0.001, width: p.width, shift: p.x },
+    );
     uploadedEdges = PaavaiFeatures.makeBorders(THREE, restGeometry, currentPaths, materials, options);
     restGeometry.dispose();
     for (const m of uploadedEdges) {
@@ -240,6 +253,51 @@ export async function createStudio(container, opts = {}) {
       status(error.message, true);
       return false;
     }
+  }
+
+  /** Neck opening of a cut blouse, in model units: front half-width or back width, and depth below the shoulder seam. */
+  function measureNeck(paths, side) {
+    const neck = paths.find((raw) => {
+      const c = raw.reduce((a, p) => [a[0] + p[0] / raw.length, a[1] + p[1] / raw.length], [0, 0]);
+      return Math.abs(c[0]) < 0.5 && c[1] > -0.4;
+    });
+    if (!neck) return null;
+    const top = Math.max(...neck.map((p) => p[1]));
+    const pts = neck.filter((p) => (side === 'front' ? p[2] > 0.02 : p[2] < -0.02));
+    const xs = pts.map((p) => p[0]);
+    return {
+      width: side === 'front' ? Math.max(...xs.map(Math.abs)) : Math.max(...xs) - Math.min(...xs),
+      depth: top - Math.min(...pts.map((p) => p[1])),
+    };
+  }
+
+  /**
+   * Reshapes the front or back neckline to the opening a neck design was
+   * digitised for (mm): front = half-width and depth, back = width and depth.
+   * A few trial cuts, each corrected from what it measured.
+   */
+  function fitNeck(side, opening) {
+    const target = { width: opening.width / MM_PER_UNIT, depth: opening.depth / MM_PER_UNIT };
+    const hk = side + 'Height';
+    const wk = side + 'Width';
+    const trial = { ...size };
+    for (let round = 0; round < 5; round++) {
+      let m;
+      try {
+        m = measureNeck(PaavaiShape.build(THREE, shellGeometry, trial).paths, side);
+      } catch {
+        m = null;
+      }
+      if (!m) break;
+      const dh = (m.depth - target.depth) / 0.006;
+      const ratio = target.width / m.width;
+      if (Math.abs(m.depth - target.depth) < 0.008 && Math.abs(ratio - 1) < 0.02) break;
+      trial[hk] = clampSize(hk, trial[hk] + dh);
+      trial[wk] = clampSize(wk, trial[wk] * ratio);
+    }
+    size[hk] = trial[hk];
+    size[wk] = trial[wk];
+    return rebuildNeck();
   }
 
   // Soft contact shadow anchors the dress form to its pedestal.
@@ -518,9 +576,30 @@ export async function createStudio(container, opts = {}) {
     updatePanel(i, patch) {
       const p = panels[i];
       if ('image' in patch && p.image !== patch.image) p.image?.close?.();
+      if ('image' in patch || 'dst' in patch || 'edgeImage' in patch) p.strip = null;
       Object.assign(p, patch);
       updateBorders();
       paint();
+    },
+    /**
+     * Fits panel i's neckline (0 front, 3 back) to its DST design's opening.
+     * Returns false when the design is not a neckline shape.
+     */
+    fitNeckToDesign(i) {
+      const p = panels[i];
+      const strip = p.strip;
+      if (!strip?.opening || p.mode !== 'edge' || (i !== 0 && i !== 3)) return false;
+      const side = i === 0 ? 'front' : 'back';
+      // A full U on the front: its width is the whole opening.
+      const opening = i === 0 && strip.shape === 'u' ? { width: strip.opening.width / 2, depth: strip.opening.depth } : strip.opening;
+      const ok = fitNeck(side, opening);
+      opts.onSize?.({ ...size });
+      return ok;
+    },
+    /** What the design in panel i was analysed as: { shape, lengthMM, depthMM, opening } or null. */
+    designInfo(i) {
+      const s = panels[i].strip;
+      return s ? { shape: s.shape, lengthMM: s.lengthMM, depthMM: s.depthMM, opening: s.opening } : null;
     },
     setSampleBorder(on) {
       panels.forEach((p, i) => (p.border = Array.isArray(on) ? on[i] : on));

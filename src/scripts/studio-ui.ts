@@ -169,9 +169,11 @@ export function mountStudioControls(root: HTMLElement, studio: Studio, o: Option
     h('option', { value: 'auto' }, L.layoutAuto),
     h('option', { value: 'straight' }, L.layoutStraight),
     h('option', { value: 'u' }, L.layoutU),
+    h('option', { value: 'half' }, L.layoutHalf),
   );
   const layoutRow = h('div', { class: 'stu-field' }, h('label', { for: id('layout') }, L.layout), layout);
   const autoFit = h('button', { type: 'button', class: 'stu-btn stu-btn--primary' }, L.autoFit);
+  const matchNeck = h('button', { type: 'button', class: 'stu-btn' }, L.matchNeck);
   const placement = h('div', { class: 'stu-placement' });
   const threads = h('div', { class: 'stu-threads' });
   const resetPlace = h('button', { type: 'button', class: 'stu-btn stu-btn--small' }, L.resetPlacement);
@@ -182,6 +184,7 @@ export function mountStudioControls(root: HTMLElement, studio: Studio, o: Option
     autoFit,
     h('div', { class: 'stu-field' }, h('label', { for: id('mode') }, L.placement), mode),
     layoutRow,
+    matchNeck,
     placement,
     threads,
     h('div', { class: 'stu-row' }, resetPlace, remove),
@@ -218,6 +221,7 @@ export function mountStudioControls(root: HTMLElement, studio: Studio, o: Option
     mode.value = p.mode;
     layout.value = p.layout;
     layoutRow.hidden = src.kind !== 'dst';
+    matchNeck.hidden = !((selected === 0 || selected === 3) && p.mode === 'edge' && studio.designInfo(selected)?.opening);
     const edge = p.mode === 'edge';
     const controls: [string, string, number, number, string][] = [
       ['width', L.ctl.width, 20, 180, '%'],
@@ -276,7 +280,17 @@ export function mountStudioControls(root: HTMLElement, studio: Studio, o: Option
         image = rasterDST(dst, colors);
         src = { kind: 'dst', name: f.name, file: f, dst, colors };
         studio.updatePanel(target, { ...PLACEMENT_DEFAULTS, border: false, image, edgeImage: null, dst, colors });
-        o.status(fill(L.addedDst, { part: name, stitches: dst.lines.length.toLocaleString('en-IN'), w: dst.widthMM.toFixed(0), h: dst.heightMM.toFixed(0) }));
+        const info = studio.designInfo(target);
+        const fitted = fitNeck(target);
+        o.status(
+          [
+            fill(L.addedDst, { part: name, stitches: dst.lines.length.toLocaleString('en-IN'), w: dst.widthMM.toFixed(0), h: dst.heightMM.toFixed(0) }),
+            info ? fill(L.detected, { shape: L.shapes[info.shape as keyof typeof L.shapes] ?? info.shape }) : '',
+            fitted ? L.neckFitted : '',
+          ]
+            .filter(Boolean)
+            .join(' '),
+        );
       } else if (/\.png$/i.test(f.name) || f.type === 'image/png') {
         const head = new Uint8Array(await f.slice(0, 8).arrayBuffer());
         if (head[0] !== 137 || head[1] !== 80 || head[2] !== 78 || head[3] !== 71) throw new Error(L.notPng);
@@ -299,6 +313,17 @@ export function mountStudioControls(root: HTMLElement, studio: Studio, o: Option
       o.status(err instanceof Error ? err.message : String(err), true);
     }
   });
+  /** Reshapes the front/back neckline to a neck DST in panel i (on upload or on request). */
+  function fitNeck(i: number) {
+    if ((i !== 0 && i !== 3) || !studio.designInfo(i)?.opening) return false;
+    const ok = studio.fitNeckToDesign(i);
+    syncSliders(studio.getSize());
+    return ok;
+  }
+  matchNeck.addEventListener('click', () => {
+    o.status(fitNeck(selected) ? L.neckFitted : L.neckFitFailed, false);
+    changed();
+  });
   autoFit.addEventListener('click', () => {
     studio.updatePanel(selected, { ...PLACEMENT_DEFAULTS, layout: studio.panels[selected].layout });
     renderPanel();
@@ -311,6 +336,8 @@ export function mountStudioControls(root: HTMLElement, studio: Studio, o: Option
   });
   layout.addEventListener('change', () => {
     studio.updatePanel(selected, { layout: layout.value });
+    if (fitNeck(selected)) o.status(L.neckFitted);
+    renderPanel();
     changed();
   });
   resetPlace.addEventListener('click', () => {
