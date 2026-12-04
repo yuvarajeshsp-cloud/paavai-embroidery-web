@@ -231,20 +231,22 @@ export async function createStudio(container, opts = {}) {
    * the side's sliders: width scales it sideways, height makes it shallower
    * (higher %) or deeper (0.006 units per %), the shoulder end staying put.
    */
-  function defaultProfile(side, s) {
+  function defaultProfile(side, s, other = null) {
     const pts = DEFAULT_NECK[side];
-    const sw = s[side + 'Width'] / 100;
-    const top0 = pts[pts.length - 1][1];
+    const end = pts[pts.length - 1];
+    // Front and back necks meet at the same shoulder point: next to a design neckline, end where it ends.
+    const sw = other ? other.w / end[0] : s[side + 'Width'] / 100;
+    const top0 = end[1];
     const d0 = top0 - pts[0][1];
     const k = Math.max(0.05, (d0 - (s[side + 'Height'] - 100) * 0.006) / d0);
-    const w = pts[pts.length - 1][0] * sw;
-    return { top: top0, w, xs: pts.map((p) => p[0] * sw), ds: pts.map((p) => (top0 - p[1]) * k) };
+    const top = other ? other.top : top0;
+    return { top, w: end[0] * sw, xs: pts.map((p) => p[0] * sw), ds: pts.map((p) => (top0 - p[1]) * k + (top - top0)) };
   }
-  const neckShape = (s = size) => ({
-    ...s,
-    frontProfile: profileUnits('front', neckProfiles.front) ?? defaultProfile('front', s),
-    backProfile: profileUnits('back', neckProfiles.back) ?? defaultProfile('back', s),
-  });
+  function neckShape(s = size) {
+    const front = profileUnits('front', neckProfiles.front);
+    const back = profileUnits('back', neckProfiles.back);
+    return { ...s, frontProfile: front ?? defaultProfile('front', s, back), backProfile: back ?? defaultProfile('back', s, front) };
+  }
   const first = PaavaiShape.build(THREE, shellGeometry, neckShape());
   const blouseMesh = mesh(first.geometry, cloth);
   resizable.push(blouseMesh);
