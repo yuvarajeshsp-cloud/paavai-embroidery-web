@@ -1,6 +1,6 @@
 // Ported from Paavai Blouse Studio (dist/studio-features.js); logic unchanged, only turned into a module.
 /* Geometry helpers for surface-following borders and visual size adjustments. */
-import { ARM_X, ARM_Y } from './garment.js';
+import { ARM_ROOT, ARM_X, ARM_Y, SLEEVE_X } from './garment.js';
 export const PaavaiFeatures={
 makeBorderTexture(THREE){
  const c=document.createElement('canvas');c.width=256;c.height=128;const ctx=c.getContext('2d');
@@ -85,17 +85,20 @@ makeBorders(THREE,geometry,paths,material,options=null){
 },
 resizeMeshes(THREE,meshes,size){
  const smooth=(a,b,x)=>{let t=Math.max(0,Math.min(1,(x-a)/(b-a)));return t*t*(3-2*t);};
- const width=size.width/100,length=size.length/100,sleeve=size.sleeve/100,sleeveWidth=(size.sleeveWidth||100)/100;
+ // Blouse length is a cut (garment.js hemY), so nothing is stretched for it here.
+ const width=size.width/100,sleeve=size.sleeve/100,sleeveWidth=(size.sleeveWidth||100)/100,[rx,ry]=ARM_ROOT;
  // Arms swing a little away from the body (radians), opening the space under the arm.
  const abduct=(size.armAngle??0)*Math.PI/180;
- for(const m of meshes){const g=m.geometry;if(!g.userData.restPosition){g.userData.restPosition=g.attributes.position.array.slice();g.userData.restNormal=g.attributes.normal.array.slice();}
+ for(const m of meshes){const g=m.geometry;if(!g.userData.restPosition){g.userData.restPosition=g.attributes.position.array.slice();g.userData.restNormal=g.attributes.normal.array.slice();
+ // Rest shape for materials that draw on it (realism.tailoredSilk).
+ g.setAttribute('rest',new THREE.BufferAttribute(g.userData.restPosition,3));}
  const rest=g.userData.restPosition,rn=g.userData.restNormal,p=g.attributes.position.array,n=g.attributes.normal.array;
- for(let i=0;i<p.length;i+=3){const x=rest[i],y=rest[i+1],z=rest[i+2],arm=smooth(.66,.9,Math.abs(x)),sign=x<0?-1:1,ax=sign*ARM_X,ay=-ARM_Y,t=Math.max(0,(x-sign*.76)*ax+(y-.60)*ay),extension=t*(sleeve-1)*arm;
- const rawT=(x-sign*.76)*ax+(y-.60)*ay,radialX=x-sign*.76-ax*rawT,radialY=y-.60-ay*rawT,radialScale=1+arm*(sleeveWidth-1);p[i]=(x+ax*extension+radialX*(radialScale-1))*width;p[i+1]=y+ay*extension+radialY*(radialScale-1)+Math.min(0,y-.55)*(length-1)*(1-arm);p[i+2]=z*radialScale*width;
+ for(let i=0;i<p.length;i+=3){const x=rest[i],y=rest[i+1],z=rest[i+2],arm=smooth(SLEEVE_X-.06,SLEEVE_X+.04,Math.abs(x))*smooth(-.95,-.80,y),sign=x<0?-1:1,ax=sign*ARM_X,ay=-ARM_Y,t=Math.max(0,(x-sign*rx)*ax+(y-ry)*ay),extension=t*(sleeve-1)*arm;
+ const rawT=(x-sign*rx)*ax+(y-ry)*ay,radialX=x-sign*rx-ax*rawT,radialY=y-ry-ay*rawT,radialScale=1+arm*(sleeveWidth-1);p[i]=(x+ax*extension+radialX*(radialScale-1))*width;p[i+1]=y+ay*extension+radialY*(radialScale-1);p[i+2]=z*radialScale*width;
  // Preserve smooth normals across duplicate UV vertices while adapting to scale.
- let nx=rn[i],ny=rn[i+1],nz=rn[i+2],dot=nx*ax+ny*ay,stretch=1+arm*(sleeve-1);nx=(nx-ax*dot)/radialScale+ax*dot/stretch;ny=(ny-ay*dot)/radialScale+ay*dot/stretch;nz/=radialScale;nx/=width;nz/=width;ny/=1+(length-1)*(1-arm)*(y<.55?1:0);const mag=Math.hypot(nx,ny,nz)||1;n[i]=nx/mag;n[i+1]=ny/mag;n[i+2]=nz/mag;
+ let nx=rn[i],ny=rn[i+1],nz=rn[i+2],dot=nx*ax+ny*ay,stretch=1+arm*(sleeve-1);nx=(nx-ax*dot)/radialScale+ax*dot/stretch;ny=(ny-ay*dot)/radialScale+ay*dot/stretch;nz/=radialScale;nx/=width;nz/=width;const mag=Math.hypot(nx,ny,nz)||1;n[i]=nx/mag;n[i+1]=ny/mag;n[i+2]=nz/mag;
  // Rotate the arm (weighted from the armpit outwards) about the shoulder joint.
- const wArm=smooth(-.05,.3,rawT)*smooth(.5,.72,Math.abs(x));if(wArm>0&&abduct){const a=sign*abduct*wArm,c=Math.cos(a),s=Math.sin(a),px=sign*.70*width,py=.62,dx=p[i]-px,dy=p[i+1]-py;p[i]=px+dx*c-dy*s;p[i+1]=py+dx*s+dy*c;const qx=n[i],qy=n[i+1];n[i]=qx*c-qy*s;n[i+1]=qx*s+qy*c;}
+ const wArm=smooth(-.05,.3,rawT)*arm;if(wArm>0&&abduct){const a=sign*abduct*wArm,c=Math.cos(a),s=Math.sin(a),px=sign*SLEEVE_X*width,py=ry,dx=p[i]-px,dy=p[i+1]-py;p[i]=px+dx*c-dy*s;p[i+1]=py+dx*s+dy*c;const qx=n[i],qy=n[i+1];n[i]=qx*c-qy*s;n[i+1]=qx*s+qy*c;}
  }g.attributes.position.needsUpdate=true;g.attributes.normal.needsUpdate=true;g.computeBoundingSphere();}
 }
 };

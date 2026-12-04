@@ -13,13 +13,31 @@ function profileSD(P,ax,y){const dv=P.top-y,n=P.xs.length;let best=Infinity,insi
  for(let i=0;i<n;i++){const [ax0,ay0]=poly[i],[bx,by]=poly[i+1];const vx=bx-ax0,vy=by-ay0,t=Math.max(0,Math.min(1,((ax-ax0)*vx+(dv-ay0)*vy)/(vx*vx+vy*vy||1)));best=Math.min(best,Math.hypot(ax-ax0-vx*t,dv-ay0-vy*t));}
  return inside?-best:best;}
 /* Re-cut the garment from an uncut connected shell so neck openings truly change. */
-/** Arm direction: sin and cos of the arms' 24° tilt (ARM_TILT in scripts/studio/build-model.py). */
-export const ARM_X=Math.sin(24*Math.PI/180),ARM_Y=Math.cos(24*Math.PI/180);
+/**
+ * The mannequin's geometry (scripts/studio/build-model.py): sleeves hang
+ * ARM_TILT° from vertical from ARM_ROOT (top of the sleeve cap) to CUFF_T
+ * along that axis; cloth beyond |x| = SLEEVE_X is sleeve. The blouse ends at
+ * HEM_Y at length 100 % (each 1 % moves the hem LENGTH_STEP units); the form
+ * itself goes down to FORM_BOTTOM.
+ */
+export const ARM_TILT=14,ARM_X=Math.sin(ARM_TILT*Math.PI/180),ARM_Y=Math.cos(ARM_TILT*Math.PI/180);
+export const ARM_ROOT=[.887,.40],CUFF_T=1.00,SLEEVE_X=.75,HEM_Y=-.726,LENGTH_STEP=.012,FORM_BOTTOM=-2.245;
+/** Hem height for a blouse length in %. */
+export const hemY=(length=100)=>HEM_Y-(length-100)*LENGTH_STEP;
+/**
+ * Default necklines, from the reference blouse: a sweetheart scoop at the
+ * front and a wide U at the back, as [|x|, y] from the centre to the
+ * shoulder (rest units, 100 % width and depth).
+ */
+export const DEFAULT_NECK={
+ front:[[0,.173],[.10,.20],[.20,.235],[.28,.28],[.35,.35],[.40,.45],[.45,.56],[.48,.64],[.515,.72],[.54,.785],[.558,.81]],
+ back:[[0,.12],[.15,.125],[.28,.14],[.37,.18],[.44,.26],[.49,.37],[.52,.50],[.54,.64],[.55,.75],[.555,.81]],
+};
 export const PaavaiShape={
 build(THREE,shell,shape){
  const p=shell.attributes.position.array,n=shell.attributes.normal.array,uv=shell.attributes.uv.array,indices=shell.index.array;
  const result={p:[],n:[],uv:[],groups:[]},segments=[];
- function cut(v,kind){const x=v[0],y=v[1],z=v[2];if(kind===0)return y+.66;if(kind===1){let blend=Math.max(0,Math.min(1,(-z+.015)/.10));blend=blend*blend*(3-2*blend);const ax=Math.abs(x);const front=shape.frontProfile?profileSD(shape.frontProfile,ax,y):.62+(shape.frontHeight-100)*.006+.44*(ax/(.44*shape.frontWidth/100))**2-y;const back=shape.backProfile?profileSD(shape.backProfile,ax,y):.025+(shape.backHeight-100)*.006+1.05*(ax/(.44*shape.backWidth/100))**4-y;return front*(1-blend)+back*blend;}const sign=x<0?-1:1,t=(x-sign*.76)*sign*ARM_X+(y-.60)*-ARM_Y;return Math.max(.62-t,.69-Math.abs(x));}
+ function cut(v,kind){const x=v[0],y=v[1],z=v[2];if(kind===0)return Math.max(y-hemY(shape.length),Math.min(Math.abs(x)-SLEEVE_X,y+.95));if(kind===1){let blend=Math.max(0,Math.min(1,(-z+.015)/.10));blend=blend*blend*(3-2*blend);const ax=Math.abs(x);const front=shape.frontProfile?profileSD(shape.frontProfile,ax,y):.62+(shape.frontHeight-100)*.006+.44*(ax/(.44*shape.frontWidth/100))**2-y;const back=shape.backProfile?profileSD(shape.backProfile,ax,y):.025+(shape.backHeight-100)*.006+1.05*(ax/(.44*shape.backWidth/100))**4-y;return front*(1-blend)+back*blend;}const sign=x<0?-1:1,t=(x-sign*ARM_ROOT[0])*sign*ARM_X+(y-ARM_ROOT[1])*-ARM_Y;return Math.max(CUFF_T-t,SLEEVE_X-Math.abs(x));}
  function vertex(i){return [p[i*3],p[i*3+1],p[i*3+2],n[i*3],n[i*3+1],n[i*3+2],uv[i*2],uv[i*2+1],0];}
  for(const group of shell.groups){const start=result.p.length/3;
  for(let i=group.start;i<group.start+group.count;i+=3){let poly=[vertex(indices[i]),vertex(indices[i+1]),vertex(indices[i+2])];

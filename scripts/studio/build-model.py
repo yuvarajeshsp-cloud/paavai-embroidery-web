@@ -10,67 +10,89 @@ from pathlib import Path
 OUT=Path(__file__).resolve().parent/'out'
 OUT.mkdir(exist_ok=True)
 
-# Arms hang ARM_TILT degrees from vertical. 24° leaves a real space between
-# arm and body below the armpit (the original 16° left them touching).
-ARM_TILT=24
+# Shaped after the reference photos (front, three-quarter and back of a
+# tailor's form in a short silk blouse). Measured from the front photo at
+# 0.0062 units per pixel with the shoulder point at y = 0.70:
+#   neck cap 1.23, shoulder point (0.74, 0.70), armpit 0.11, bust -0.08,
+#   blouse hem -0.73, waist tape -0.82, hip (0.78, -1.44), form bottom -2.245.
+# The form has no arms: the sleeves are cloth only, hanging ARM_TILT degrees
+# from vertical from ARM_ROOT (the top of the sleeve cap) to the elbow.
+ARM_TILT=14
+ARM_ROOT=np.array([.887,.40])
 ARM_AXIS=np.array([np.sin(np.radians(ARM_TILT)),-np.cos(np.radians(ARM_TILT))])
+CUFF_T=1.00     # sleeve length along the axis (cuff centre at x 1.13, y -0.57)
+ARM_RADIUS=.212
+HEM_Y=-.726
+FORM_BOTTOM=-2.245
+SLEEVE_X=.75    # cloth beyond |x| = SLEEVE_X belongs to a sleeve (armhole seam)
+UV_Y0,UV_SPAN=-.75,1.65
 
 def smin(a,b,k=.14):
+ k=np.maximum(k,1e-6)
  h=np.maximum(k-np.abs(a-b),0)/k
  return np.minimum(a,b)-h*h*k*.25
 
 def smax(a,b,k=.055):
  return -smin(-a,-b,k)
 
-# C1-continuous anatomical profiles prevent ridges at interpolation rows.
-RX=PchipInterpolator([-1.2,-.80,-.55,-.25,.10,.37,.64,.85,1.4], [.59,.53,.51,.55,.64,.69,.69,.64,.60])
-RZ=PchipInterpolator([-1.2,-.80,-.55,-.25,.10,.37,.64,.85,1.4], [.34,.30,.285,.31,.335,.34,.29,.235,.23])
+# C1-continuous profiles (half-width and half-depth by height).
+PY=[-2.40,-2.245,-2.00,-1.70,-1.45,-1.25,-1.08,-.95,-.82,-.73,-.45,-.08,.11,.40,.70,.95]
+RX=PchipInterpolator(PY,[.765,.77,.775,.78,.78,.765,.72,.63,.535,.545,.63,.685,.695,.715,.72,.72])
+RZ=PchipInterpolator(PY,[.43,.435,.445,.45,.45,.44,.42,.395,.37,.365,.355,.345,.36,.355,.30,.28])
 
-def ell(x,y,z,c,r):
- return (np.sqrt(((x-c[0])/r[0])**2+((y-c[1])/r[1])**2+((z-c[2])/r[2])**2)-1)*min(r)
-
-def field(p):
+def torso(p):
  x,y,z=np.moveaxis(p,-1,0)
  rx=RX(y);rz=RZ(y)
- # Broad, smoothly joined bust contours and a gentle lumbar curve.
  frontWeight=.5+.5*np.tanh(z/.10)
- depth=rz+.165*np.exp(-((np.sqrt(x*x+.002)-.335)/.255)**2-((y-.29)/.29)**2)*frontWeight
- centerZ=-.018*np.exp(-((y+.34)/.42)**2)
+ # Bust: two broad, smoothly joined contours.
+ depth=rz+.17*np.exp(-((np.sqrt(x*x+.002)-.33)/.25)**2-((y+.08)/.27)**2)*frontWeight
+ # Shoulder blades and a gentle sway of the back.
+ backWeight=.5-.5*np.tanh(z/.10)
+ depth=depth+.035*np.exp(-((np.abs(x)-.30)/.22)**2-((y-.30)/.30)**2)*backWeight
+ centerZ=-.03*np.exp(-((y+.75)/.40)**2)+.01
  d=(np.sqrt((x/rx)**2+((z-centerZ)/depth)**2)-1)*.32
- shoulderHeight=1.015-.285*np.minimum(np.sqrt(x*x+.0004)/.80,1)**1.65
- d=smax(d,y-shoulderHeight,.11)
- d=smax(d,-1.04-y,.065)
- for sign in [-1,1]:
-  shoulder=ell(x,y,z,(sign*.64,.65,-.005),(.295,.235,.265))
-  d=smin(d,shoulder,.16)
-  # A single tapered upper arm, smoothly joined to the shoulder volume.
-  root=np.array([sign*.76,.60,0]);axis=np.array([sign*ARM_AXIS[0],ARM_AXIS[1],0]);axis/=np.linalg.norm(axis)
-  delta=p-root;t=np.sum(delta*axis,axis=-1);q=delta-t[...,None]*axis
-  radius=.235-.030*np.clip(t,0,.9)/.9
-  arm=np.sqrt(np.sum(q*q,axis=-1))-radius
-  arm=smax(arm,-.16-t,.07)
-  arm=smax(arm,t-.88,.060)
-  # Smooth where the arm meets the shoulder, tight below the armpit, so the
-  # arm (and the sleeve over it) separates from the side of the body.
-  kArm=.035+.115*(1-np.clip((t+.02)/.27,0,1))
-  d=smin(d,arm,kArm)
- neckRadius=.185+.025*np.clip((1.24-y)/.40,0,1)
- neck=(np.sqrt((x/1.04)**2+(z+.012)**2)-neckRadius)
- neck=smax(neck,.79-y,.065)
- neck=smax(neck,y-1.30,.060)
- return smin(d,neck,.18)
+ # Sloping shoulders from the neck to the rounded shoulder point.
+ shoulderHeight=.885-.185*np.clip((np.sqrt(x*x+.0004)-.22)/.53,0,1)**1.25
+ d=smax(d,y-shoulderHeight,.13)
+ d=smax(d,FORM_BOTTOM-y,.05)
+ neck=np.sqrt((x/.245)**2+((z+.015)/.225)**2)*.225-.225
+ neck=smax(neck,.70-y,.06)
+ neck=smax(neck,y-1.235,.03)
+ return smin(d,neck,.15)
 
-def normal(p):
- eps=.0003;g=np.stack([(field(p+np.eye(3)[i]*eps)-field(p-np.eye(3)[i]*eps))/(2*eps) for i in range(3)],axis=-1)
+def arm(p,sign):
+ axis=np.array([sign*ARM_AXIS[0],ARM_AXIS[1],0]);root=np.array([sign*ARM_ROOT[0],ARM_ROOT[1],0])
+ delta=p-root;t=np.sum(delta*axis,axis=-1);tc=np.clip(t,0,CUFF_T+.14)
+ q=delta-tc[...,None]*axis
+ # Fuller at the sleeve cap, narrowing to the elbow.
+ return np.sqrt(np.sum(q*q,axis=-1))-(ARM_RADIUS+.012*(1-np.clip(tc/CUFF_T,0,1))),t
+
+def skinField(p):
+ return torso(p)
+
+def clothField(p):
+ d=torso(p)
+ for sign in [-1,1]:
+  a,t=arm(p,sign)
+  # Smooth over the sleeve cap, tight under the arm so the sleeve hangs free of the body.
+  k=.02+.10*(1-np.clip(t/.28,0,1))
+  d=smin(d,a,k)
+ return d
+
+field=skinField
+
+def normal(p,f=None):
+ f=f or field
+ eps=.0003;g=np.stack([(f(p+np.eye(3)[i]*eps)-f(p-np.eye(3)[i]*eps))/(2*eps) for i in range(3)],axis=-1)
  return g/np.maximum(np.linalg.norm(g,axis=-1,keepdims=True),1e-12)
 
-def extract(level):
+def extract(level,f=skinField):
  step=.031
- axes=[np.arange(-1.4,1.401,step),np.arange(-1.15,1.421,step),np.arange(-.65,.701,step)]
- xyz=np.stack(np.meshgrid(*axes,indexing='ij'),axis=-1);f=field(xyz)-level
+ axes=[np.arange(-1.46,1.461,step),np.arange(-2.32,1.30,step),np.arange(-.62,.78,step)]
+ xyz=np.stack(np.meshgrid(*axes,indexing='ij'),axis=-1);vol=f(xyz)-level
  offsets=np.array([[0,0,0],[1,0,0],[1,1,0],[0,1,0],[0,0,1],[1,0,1],[1,1,1],[0,1,1]])
  base=np.stack(np.meshgrid(np.arange(len(axes[0])-1),np.arange(len(axes[1])-1),np.arange(len(axes[2])-1),indexing='ij'),axis=-1).reshape(-1,3)
- cells=base[:,None,:]+offsets[None,:,:];vals=f[cells[:,:,0],cells[:,:,1],cells[:,:,2]]
+ cells=base[:,None,:]+offsets[None,:,:];vals=vol[cells[:,:,0],cells[:,:,1],cells[:,:,2]]
  mask=(vals.min(axis=1)<=0)&(vals.max(axis=1)>0);cells=cells[mask];vals=vals[mask]
  positions=xyz[cells[:,:,0],cells[:,:,1],cells[:,:,2]]
  tetsets=[[0,5,1,6],[0,1,2,6],[0,2,3,6],[0,3,7,6],[0,7,4,6],[0,4,5,6]]
@@ -88,23 +110,23 @@ def extract(level):
     order=np.argsort(np.arctan2((mid-center)@w,(mid-center)@u));vertices=vertices[:,order]
    tris.append(vertices[:,[0,1,2]])
    if len(cross)==4:tris.append(vertices[:,[0,2,3]])
- tr=np.concatenate(tris);n=normal(tr.mean(axis=1));reverse=np.sum(np.cross(tr[:,1]-tr[:,0],tr[:,2]-tr[:,0])*n,axis=1)<0
+ tr=np.concatenate(tris);n=normal(tr.mean(axis=1),f);reverse=np.sum(np.cross(tr[:,1]-tr[:,0],tr[:,2]-tr[:,0])*n,axis=1)<0
  tr[reverse]=tr[reverse][:,[0,2,1]]
  return tr
 
 def cut_value(p,kind):
  x,y,z=p
- if kind==0:return y+.66
+ if kind==0:return max(y-HEM_Y,min(abs(x)-SLEEVE_X,y+.95))  # the hem never cuts the sleeves (they end above y -0.95)
  if kind==1:
-  # Neckline is a round front and a deeper U at the back.
+  # Placeholder neckline (the website re-cuts it): a scoop front, a U back.
   back=np.clip((-z+.015)/.10,0,1);back=back*back*(3-2*back)
-  front=.62+.44*(abs(x)/.44)**2
-  rear=.025+1.05*(abs(x)/.44)**4
+  front=.20+.60*(abs(x)/.56)**4
+  rear=.14+.60*(abs(x)/.55)**6
   return front*(1-back)+rear*back-y
  sign=-1 if x<0 else 1
- axis=np.array([sign*ARM_AXIS[0],ARM_AXIS[1],0]);axis/=np.linalg.norm(axis)
- t=np.dot(p-np.array([sign*.76,.60,0]),axis)
- return max(.62-t,.69-abs(x))
+ axis=np.array([sign*ARM_AXIS[0],ARM_AXIS[1],0])
+ t=np.dot(p-np.array([sign*ARM_ROOT[0],ARM_ROOT[1],0]),axis)
+ return max(CUFF_T-t,SLEEVE_X-abs(x))
 
 def clip(tris):
  out=[]
@@ -135,7 +157,7 @@ def components(v,f):
   for i in [b,c]:parent[find(i)]=find(a)
  return len({find(int(i)) for i in np.unique(f)})
 
-skin=extract(0);shell=extract(.018);blouse=clip(shell);sv,sf=weld(skin);bv,bf=weld(blouse);shellv,shellf=weld(shell)
+skin=extract(0,skinField);shell=extract(.018,clothField);blouse=clip(shell);sv,sf=weld(skin);bv,bf=weld(blouse);shellv,shellf=weld(shell)
 assert components(sv,sf)==1,'Mannequin must be connected'
 assert components(bv,bf)==1,'Blouse shoulders must be connected'
 # Only expected clothing boundaries are allowed: neckline, lower hem, two sleeve cuffs.
@@ -172,10 +194,10 @@ for members in loop_vertices:
  edgepaths.append(evenly.round(6).tolist())
 # Preserve a smooth shared geometric normal even at the separate UV panel seams.
 def packed(v,f,iscloth):
- ns=normal(v);out={'position':[],'normal':[],'uv':[],'index':[],'groups':[]};lookup={};groups=[[],[],[]] if iscloth else [[]]
+ ns=normal(v,clothField if iscloth else skinField);out={'position':[],'normal':[],'uv':[],'index':[],'groups':[]};lookup={};groups=[[],[],[]] if iscloth else [[]]
  for tri in f:
   center=v[tri].mean(axis=0);x,y,z=center
-  mat=(1 if x<0 else 2) if iscloth and abs(x)>.69+.055*(.65-y) else 0
+  mat=(1 if x<0 else 2) if iscloth and abs(x)>SLEEVE_X else 0
   groups[mat].append(tri)
  start=0
  for mat,faces in enumerate(groups):
@@ -184,12 +206,12 @@ def packed(v,f,iscloth):
    if mat==0:
     us=(np.arctan2(pts[:,0],pts[:,2])/(2*np.pi))%1
     if us.max()-us.min()>.5:us=np.where(us<.5,us+1,us)
-    uvs=np.stack([us,(pts[:,1]+.66)/1.69],axis=1)
+    uvs=np.stack([us,(pts[:,1]-UV_Y0)/UV_SPAN],axis=1)
    else:
-    sign=-1 if mat==1 else 1;axis=np.array([sign*ARM_AXIS[0],ARM_AXIS[1],0]);axis/=np.linalg.norm(axis);radial=np.array([-axis[1],axis[0],0]);q=pts-np.array([sign*.76,.60,0]);t=q@axis
+    sign=-1 if mat==1 else 1;axis=np.array([sign*ARM_AXIS[0],ARM_AXIS[1],0]);radial=np.array([-axis[1],axis[0],0]);q=pts-np.array([sign*ARM_ROOT[0],ARM_ROOT[1],0]);t=q@axis
     us=(np.arctan2(q@radial,q[:,2])/(2*np.pi))%1
     if us.max()-us.min()>.5:us=np.where(us<.5,us+1,us)
-    uvs=np.stack([us,1-t/.64],axis=1)
+    uvs=np.stack([us,1-t/CUFF_T],axis=1)
    for vertex,point,norm,uv in zip(tri,pts,ns[tri],uvs):
     key=(int(vertex),mat,int(uv[0]>=1))
     if key not in lookup:
@@ -208,5 +230,5 @@ assets['edges']=edgepaths
 (OUT/'model.js').write_text('window.PAAVAI_MODEL='+json.dumps(assets,separators=(',',':'))+';\n')
 qa_dir=OUT/'qa'
 qa_dir.mkdir(exist_ok=True)
-np.savez(qa_dir/'model-qa.npz',sv=sv,sf=sf,bv=bv,bf=bf,sn=normal(sv),bn=normal(bv))
+np.savez(qa_dir/'model-qa.npz',sv=sv,sf=sf,bv=bv,bf=bf,sn=normal(sv),bn=normal(bv,clothField))
 print(json.dumps({'skin_triangles':len(sf),'blouse_triangles':len(bf),'skin_components':1,'blouse_components':1,'garment_openings':loops,'model_bytes':(OUT/'model.js').stat().st_size}))

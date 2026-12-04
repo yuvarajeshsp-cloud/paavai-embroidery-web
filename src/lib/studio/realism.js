@@ -157,17 +157,17 @@ export function walnutWood() {
 
 /** Soft studio backdrop (seamless paper sweep), used as the scene background. */
 function backdrop() {
+  // Seamless grey paper, lit a little brighter behind the form (as in the reference photos).
   const c = document.createElement('canvas');
-  c.width = 64;
+  c.width = 512;
   c.height = 512;
   const ctx = c.getContext('2d');
-  const g = ctx.createLinearGradient(0, 0, 0, 512);
-  g.addColorStop(0, '#f3f0f6');
-  g.addColorStop(0.62, '#ebe6ef');
-  g.addColorStop(0.78, '#e2dce8');
-  g.addColorStop(1, '#d8d1df');
+  const g = ctx.createRadialGradient(256, 220, 20, 256, 256, 380);
+  g.addColorStop(0, '#a9abb0');
+  g.addColorStop(0.55, '#9c9ea3');
+  g.addColorStop(1, '#85878c');
   ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 64, 512);
+  ctx.fillRect(0, 0, 512, 512);
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
@@ -180,7 +180,7 @@ function backdrop() {
  * light, a floor that only shows shadows, a backdrop, and ambient occlusion.
  * Returns { composer, setSize(w, h), render(), dispose() }.
  */
-export function studioSetup(renderer, scene, camera, { floorY, quality = 'high' }) {
+export function studioSetup(renderer, scene, camera, { floorY, quality = 'high', floorShadow = 0.22 }) {
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -197,10 +197,10 @@ export function studioSetup(renderer, scene, camera, { floorY, quality = 'high' 
   key.position.set(-2.6, 5.5, 4.2);
   key.castShadow = true;
   key.shadow.mapSize.set(quality === 'high' ? 2048 : 1024, quality === 'high' ? 2048 : 1024);
-  key.shadow.camera.left = -2.2;
-  key.shadow.camera.right = 2.2;
-  key.shadow.camera.top = 2.4;
-  key.shadow.camera.bottom = -2.4;
+  key.shadow.camera.left = -2.6;
+  key.shadow.camera.right = 2.6;
+  key.shadow.camera.top = 3.6;
+  key.shadow.camera.bottom = -3.6;
   key.shadow.camera.near = 1;
   key.shadow.camera.far = 14;
   key.shadow.bias = -0.0004;
@@ -213,10 +213,12 @@ export function studioSetup(renderer, scene, camera, { floorY, quality = 'high' 
   const fill = new THREE.HemisphereLight(0xfffaf4, 0x9a8fa6, 0.45);
   scene.add(fill);
 
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(30, 30), new THREE.ShadowMaterial({ opacity: 0.22 }));
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(30, 30), new THREE.ShadowMaterial({ opacity: floorShadow }));
   floor.rotation.x = -Math.PI / 2;
   floor.position.y = floorY;
   floor.receiveShadow = true;
+  // No shadow wanted: hide the floor (ambient occlusion would still shade it).
+  floor.visible = floorShadow > 0;
   scene.add(floor);
 
   // Multisampled target keeps edges smooth through post-processing.
@@ -294,25 +296,125 @@ export function dressFormMaterial() {
         `#include <map_fragment>
         {
           vec3 p = vFormPos;
-          float torso = step(abs(p.x), 0.66);
+          float torso = step(p.y, 1.2);
           float s = 0.0;
           // centre front / back
           s = max(s, seamLine(p.x, 0.006));
-          // princess lines curve towards the bust
-          float px = 0.19 + 0.05 * smoothstep(-0.2, 0.45, p.y) - 0.04 * smoothstep(0.45, 1.0, p.y);
-          s = max(s, seamLine(abs(p.x) - px, 0.006) * step(0.0, p.z));
-          s = max(s, seamLine(abs(p.x) - (px - 0.02), 0.006) * step(p.z, 0.0));
+          // princess lines: straight down the hips, curving in over the bust to the shoulder
+          float px = 0.46 - 0.14 * smoothstep(-0.9, 0.3, p.y) - 0.04 * smoothstep(0.3, 0.85, p.y);
+          s = max(s, seamLine(abs(p.x) - px, 0.006) * step(0.0, p.z) * step(p.y, 0.86));
+          s = max(s, seamLine(abs(p.x) - (px - 0.05), 0.006) * step(p.z, 0.0) * step(p.y, 0.86));
           // side seams
           s = max(s, seamLine(p.z + 0.01, 0.006) * step(0.35, abs(p.x)));
           s *= torso;
-          // waist tape (black) and bust line
-          float waist = seamLine(p.y + 0.62, 0.012) * torso;
-          diffuseColor.rgb *= 1.0 - 0.38 * s;
-          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.06, 0.05, 0.05), waist * 0.9);
+          // linen waist tape with stitched edges, and a piped bottom edge
+          float tape = 1.0 - smoothstep(0.022, 0.028, abs(p.y + 0.82));
+          float tapeEdge = seamLine(abs(p.y + 0.82) - 0.024, 0.004);
+          float hem = seamLine(p.y + 2.215, 0.006);
+          diffuseColor.rgb *= 1.0 - 0.38 * max(s, max(tapeEdge, hem));
+          diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.9, 0.87, 0.82), tape);
         }`,
       );
   };
   return m;
+}
+
+/**
+ * Tailoring on the silk, as on the reference blouse: the front opening strip
+ * (placket) and curved princess seams at the front and back, plus side,
+ * shoulder and armhole seams. Each seam is a slight groove between two
+ * pressed seam allowances, with a darker stitch line; the placket is a
+ * raised strip with folded edges. Worked out per pixel from the blouse's
+ * rest shape (the `rest` attribute set by features.resizeMeshes), so it stays
+ * in place when the size changes.
+ */
+export function tailoredSilk(material) {
+  material.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute vec3 rest;\nvarying vec3 vRest;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRest = rest;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vRest;
+        // Seam across signed distance d (rest units): groove with puffed allowances either side.
+        float seamH(float d) { return 0.003 * exp(-pow((abs(d) - 0.02) / 0.016, 2.0)) - 0.002 * exp(-pow(d / 0.012, 2.0)); }
+        float seamInk(float d, float px) { return 1.0 - smoothstep(0.5 * px + 0.001, 1.5 * px + 0.003, abs(d)); }
+        // Princess seams: |x| of the seam at height y (front from the reference photo, back a little straighter).
+        float princessFront(float y) { return 0.434 + 0.093 * smoothstep(-0.75, -0.075, y) + 0.24 * pow(smoothstep(-0.075, 0.32, y), 1.4); }
+        float princessBack(float y) { return 0.42 + 0.08 * smoothstep(-0.75, -0.05, y) + 0.22 * pow(smoothstep(-0.05, 0.36, y), 1.4); }
+        void tailoring(vec3 p, float px, out float h, out float ink) {
+          h = 0.0;
+          ink = 0.0;
+          float ax = abs(p.x);
+          float body = 1.0 - smoothstep(0.735, 0.75, ax);
+          // princess seams
+          float front = smoothstep(-0.02, 0.06, p.z);
+          float back = smoothstep(0.02, -0.06, p.z);
+          float limitF = 1.0 - smoothstep(0.30, 0.34, p.y);
+          float limitB = 1.0 - smoothstep(0.34, 0.38, p.y);
+          float dF = ax - princessFront(p.y);
+          float dB = ax - princessBack(p.y);
+          h += seamH(dF) * front * limitF * body + seamH(dB) * back * limitB * body;
+          ink = max(ink, seamInk(dF, px) * front * limitF * body);
+          ink = max(ink, seamInk(dB, px) * back * limitB * body);
+          // side seams below the arm, shoulder seams on top
+          float side = step(0.38, ax) * body;
+          float dS = p.z + 0.02;
+          h += seamH(dS) * side;
+          ink = max(ink, seamInk(dS, px) * side);
+          // armhole seam where the sleeve is set in (allowance pressed onto the sleeve)
+          float dA = ax - 0.75;
+          float arm = smoothstep(-0.2, 0.0, p.y);
+          h += (0.004 * exp(-pow((dA - 0.012) / 0.012, 2.0)) - 0.004 * exp(-pow(dA / 0.005, 2.0))) * arm;
+          ink = max(ink, seamInk(dA, px) * arm);
+          // placket: a raised strip down the centre front with folded edges and a topstitch line
+          float pw = 0.046;
+          float onFront = smoothstep(0.05, 0.12, p.z);
+          float strip = 1.0 - smoothstep(pw - 0.003, pw + 0.001, ax);
+          float stripSoft = 1.0 - smoothstep(pw - 0.012, pw + 0.004, ax);
+          h += 0.006 * stripSoft * onFront;
+          // folded edges either side of the strip, each throwing a fine shadow onto the blouse
+          ink = max(ink, seamInk(ax - pw, px * 1.4) * onFront);
+          ink = max(ink, (1.0 - smoothstep(0.0, 0.007 + px, ax - pw)) * step(pw, ax) * onFront * 0.55);
+          float dash = step(0.35, fract(p.y / 0.011));
+          ink = max(ink, seamInk(ax - (pw - 0.009), px * 0.7) * onFront * dash * 0.45);
+          ink = max(ink, seamInk(p.x, px * 0.7) * onFront * 0.5);
+        }
+        vec3 tailorNormal(vec3 surfPos, vec3 n, float h, float faceDirection) {
+          vec3 dpx = dFdx(surfPos);
+          vec3 dpy = dFdy(surfPos);
+          vec3 sx = normalize(dpx);
+          vec3 sy = normalize(dpy);
+          vec2 slope = vec2(dFdx(h) / max(length(dpx), 1e-6), dFdy(h) / max(length(dpy), 1e-6));
+          vec3 r1 = cross(sy, n);
+          vec3 r2 = cross(n, sx);
+          float det = dot(sx, r1) * faceDirection;
+          return normalize(abs(det) * n - sign(det) * (slope.x * r1 + slope.y * r2));
+        }`,
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        float tailorH;
+        float tailorInk;
+        {
+          vec3 dx = dFdx(vRest);
+          vec3 dy = dFdy(vRest);
+          float px = max(length(dx), length(dy));
+          tailoring(vRest, px, tailorH, tailorInk);
+          diffuseColor.rgb *= 1.0 - 0.3 * tailorInk;
+        }`,
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        normal = tailorNormal(-vViewPosition, normal, tailorH, faceDirection);`,
+      );
+  };
+  material.customProgramCacheKey = () => 'tailored-silk';
+  return material;
 }
 
 // ---------------------------------------------------------------- embroidery relief
